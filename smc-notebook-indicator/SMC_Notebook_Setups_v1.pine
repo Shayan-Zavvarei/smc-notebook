@@ -1369,7 +1369,10 @@ if barstate.isconfirmed and setups.size() > 0
         string res = ''
         if s.state == 0
             if bar_index > s.armBar
-                if (d > 0 ? low <= s.entry : high >= s.entry)
+                if s.winKey > 0 and sbKey != s.winKey
+                    // Silver Bullet: the limit lives only inside its window
+                    res := 'Expired'
+                else if (d > 0 ? low <= s.entry : high >= s.entry)
                     s.state   := 1
                     s.fillBar := bar_index
                     cFilled.set(s.kind, cFilled.get(s.kind) + 1)

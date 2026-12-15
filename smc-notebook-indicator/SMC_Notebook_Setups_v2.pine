@@ -1,0 +1,1793 @@
+// This work is licensed under a Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0) https://creativecommons.org/licenses/by-nc-sa/4.0/
+// © LuxAlgo -- structure engine (swings, BOS/CHoCH, order blocks, EQH/EQL, FVG, strong/weak highs, premium/discount):
+//              "Smart Money Concepts [LuxAlgo]", reused under the same license.
+// Setup layer: written from the rule cards of the "SMC Complete Notebook" (Part 5); same license (share-alike, non-commercial).
+//
+// SMC Notebook Setups -- v2 (indicator, decision aid; not a strategy, no orders)
+//   v2 against v1 (reasons and test: SMC_Notebook_Indicator/tests/CRITERIA_V2.md and RESULTS.md):
+//     1. a limit is cancelled when its main target is touched before the fill;
+//     2. breaker / unicorn stop beyond the sweep extreme, IDM stop beyond the main POI (v1: the far side of one candle);
+//     3. setups whose stop is closer than N spreads are skipped;
+//     4. the context is real higher-timeframe structure (H4, closed bars only) instead of this chart's swing structure;
+//     5. the breaker needs an FVG in the breaking move; breaker or unicorn, never both;
+//     6. one position per direction; same-bar ties go to the rarer setup;
+//     7. by default a trade closes at its main target (the exit that was tested).
+//   What is unchanged from LuxAlgo: every structure definition and every LuxAlgo input, colour and default.
+//   What was changed in the LuxAlgo part (only so the setups always have their data, drawings still follow the inputs):
+//     1. order blocks are stored and mitigated even when their boxes are hidden;
+//     2. internal and swing structure are evaluated even when their labels are hidden;
+//     3. trailing extremes (strong/weak high, premium/discount) are updated even when hidden;
+//     4. every confirmed internal/swing pivot is also recorded as untaken liquidity, and the pivot keeps its previous bar.
+//   Setup layer: 8 setups (trend continuation, ICT 2022, Silver Bullet, London Judas, OTE, breaker, unicorn, IDM into POI).
+//     Higher timeframe (H4, pivot length 5) = context, internal structure (length 5) of this chart = trigger.
+//     Everything is decided on confirmed bars: a setup is armed on the bar where its last condition is known, the limit
+//     can fill from the next bar, and when SL and TP are touched in the same bar the SL is counted.
+//   No setup here has proven profitability. Test on your market and timeframe before using real money.
+
+//@version=5
+indicator('SMC Notebook Setups (LuxAlgo engine)', 'SMC Setups v2', overlay = true, max_labels_count = 500, max_lines_count = 500, max_boxes_count = 500)
+//---------------------------------------------------------------------------------------------------------------------}
+//CONSTANTS & STRINGS & INPUTS
+//---------------------------------------------------------------------------------------------------------------------{
+BULLISH_LEG                     = 1
+BEARISH_LEG                     = 0
+
+BULLISH                         = +1
+BEARISH                         = -1
+
+GREEN                           = #089981
+RED                             = #F23645
+BLUE                            = #2157f3
+GRAY                            = #878b94
+MONO_BULLISH                    = #b2b5be
+MONO_BEARISH                    = #5d606b
+
+HISTORICAL                      = 'Historical'
+PRESENT                         = 'Present'
+
+COLORED                         = 'Colored'
+MONOCHROME                      = 'Monochrome'
+
+ALL                             = 'All'
+BOS                             = 'BOS'
+CHOCH                           = 'CHoCH'
+
+TINY                            = size.tiny
+SMALL                           = size.small
+NORMAL                          = size.normal
+
+ATR                             = 'Atr'
+RANGE                           = 'Cumulative Mean Range'
+
+CLOSE                           = 'Close'
+HIGHLOW                         = 'High/Low'
+
+SOLID                           = '⎯⎯⎯'
+DASHED                          = '----'
+DOTTED                          = '····'
+
+SMART_GROUP                     = 'Smart Money Concepts'
+INTERNAL_GROUP                  = 'Real Time Internal Structure'
+SWING_GROUP                     = 'Real Time Swing Structure'
+BLOCKS_GROUP                    = 'Order Blocks'
+EQUAL_GROUP                     = 'EQH/EQL'
+GAPS_GROUP                      = 'Fair Value Gaps'
+LEVELS_GROUP                    = 'Highs & Lows MTF'
+ZONES_GROUP                     = 'Premium & Discount Zones'
+
+modeTooltip                     = 'Allows to display historical Structure or only the recent ones'
+styleTooltip                    = 'Indicator color theme'
+showTrendTooltip                = 'Display additional candles with a color reflecting the current trend detected by structure'
+showInternalsTooltip            = 'Display internal market structure'
+internalFilterConfluenceTooltip = 'Filter non significant internal structure breakouts'
+showStructureTooltip            = 'Display swing market Structure'
+showSwingsTooltip               = 'Display swing point as labels on the chart'
+showHighLowSwingsTooltip        = 'Highlight most recent strong and weak high/low points on the chart'
+showInternalOrderBlocksTooltip  = 'Display internal order blocks on the chart\n\nNumber of internal order blocks to display on the chart'
+showSwingOrderBlocksTooltip     = 'Display swing order blocks on the chart\n\nNumber of internal swing blocks to display on the chart'
+orderBlockFilterTooltip         = 'Method used to filter out volatile order blocks \n\nIt is recommended to use the cumulative mean range method when a low amount of data is available'
+orderBlockMitigationTooltip     = 'Select what values to use for order block mitigation'
+showEqualHighsLowsTooltip       = 'Display equal highs and equal lows on the chart'
+equalHighsLowsLengthTooltip     = 'Number of bars used to confirm equal highs and equal lows'
+equalHighsLowsThresholdTooltip  = 'Sensitivity threshold in a range (0, 1) used for the detection of equal highs & lows\n\nLower values will return fewer but more pertinent results'
+showFairValueGapsTooltip        = 'Display fair values gaps on the chart'
+fairValueGapsThresholdTooltip   = 'Filter out non significant fair value gaps'
+fairValueGapsTimeframeTooltip   = 'Fair value gaps timeframe'
+fairValueGapsExtendTooltip      = 'Determine how many bars to extend the Fair Value Gap boxes on chart'
+showPremiumDiscountZonesTooltip = 'Display premium, discount, and equilibrium zones on chart'
+
+//---------------------------------------------------------------------------------------------------------------------}
+//SETUP LAYER INPUTS (SMC Complete Notebook, Part 5)
+//---------------------------------------------------------------------------------------------------------------------{
+SETUPS_GROUP                    = 'Setups (SMC notebook, Part 5)'
+RULES_GROUP                     = 'Setup rules'
+VIEW_GROUP                      = 'Setup display'
+BOTH                            = 'Both'
+LONGS                           = 'Long only'
+SHORTS                          = 'Short only'
+NEAR_EDGE                       = 'Near edge'
+CE_MODE                         = 'Midpoint (CE)'
+SWEEP_EXT                       = 'Sweep extreme'
+FVG_FIRST                       = 'FVG first candle'
+
+s1Input             = input.bool(true,  '1 · Trend continuation from discount', group = SETUPS_GROUP, tooltip = 'Context: higher-timeframe trend. Price trades into the discount half of the higher-timeframe range (premium for shorts) and makes the first touch of a higher-timeframe OB or FVG there.\nTrigger: internal CHoCH back in the trend direction.\nEntry: limit on the internal OB of that CHoCH. SL: beyond the low/high the CHoCH started from. TP1: higher-timeframe weak high/low. TP2: next swing liquidity.')
+s2Input             = input.bool(true,  '2 · ICT 2022 model (sweep, MSS, FVG)', group = SETUPS_GROUP, tooltip = 'Trigger: an untaken internal or swing low (high) is swept, then within the sweep window an internal break in the other direction (MSS), in the direction of the higher-timeframe trend, leaves an FVG that starts at or after the sweep extreme.\nEntry: limit in that FVG. SL: beyond the sweep extreme (or the FVG first candle). TP1: first short-term liquidity. TP2 (used for min R:R): next swing liquidity.\nInvalid before fill: body close through the FVG.')
+s3Input             = input.bool(true,  '3 · Silver Bullet', group = SETUPS_GROUP, tooltip = 'Windows 03-04, 10-11, 14-15 New York time (DST handled), charts of 15m or lower.\nDraw on liquidity = the nearest untaken liquidity level. The first FVG inside the window that points to it arms a limit at the FVG.\nSL: beyond the FVG first candle. TP: that liquidity level. Expires when the window ends. One setup per window.')
+s4Input             = input.bool(true,  '4 · London Judas (Asian range sweep)', group = SETUPS_GROUP, tooltip = 'Asian range = 20:00-00:00 New York. In the London killzone (02:00-05:00 NY) price sweeps one side of the Asian range, then an internal break in the other direction closes back inside the range.\nEntry: the FVG of that move, else its OB. SL: beyond the sweep extreme. TP1: other side of the Asian range. TP2: previous day high/low. Once per day, 1h charts or lower.')
+s5Input             = input.bool(true,  '5 · OTE (62-79%)', group = SETUPS_GROUP, tooltip = 'Context: an internal BOS whose leg left an FVG.\nEntry: limit at 62% (or 70.5%) of the leg, re-measured while the leg extends. SL: beyond the leg origin (100%). TP1: leg extreme, TP2: -27% extension (used for min R:R), TP3: -62% extension.')
+s6Input             = input.bool(true,  '6 · Breaker block', group = SETUPS_GROUP, tooltip = 'Context: lower low (higher high) that swept the previous internal low (high), then an internal break of the middle high (low).\nThe break must be with the higher-timeframe trend and leave an FVG.\nBreaker = last up-close (down-close) candle at or before the broken middle pivot. Entry: limit at the breaker on the first return. SL: beyond the sweep. TP: next untaken liquidity.')
+s7Input             = input.bool(true,  '7 · Unicorn (breaker + FVG)', group = SETUPS_GROUP, tooltip = 'Breaker conditions plus an FVG of the breaking move that overlaps the breaker. Entry: limit at the overlap. SL: beyond the sweep.')
+s8Input             = input.bool(true,  '8 · IDM sweep into the main POI', group = SETUPS_GROUP, tooltip = 'Numeric definition used here: after a higher-timeframe BOS, the main POI is the OB of that BOS (LuxAlgo definition) and the IDM is the first internal pivot low (high) of this chart formed after the BOS.\nTrigger: the IDM is swept, price enters the POI, then an internal CHoCH in the trend direction.\nEntry: limit on that CHoCH internal OB. SL: beyond the main POI. TP1: higher-timeframe weak high/low. TP2: next swing liquidity.')
+dirInput            = input.string(BOTH, 'Direction', group = SETUPS_GROUP, options = [BOTH, LONGS, SHORTS])
+
+entryModeInput      = input.string(NEAR_EDGE, 'Entry inside OB / FVG / breaker', group = RULES_GROUP, options = [NEAR_EDGE, CE_MODE])
+htfInput            = input.timeframe('240', 'Higher timeframe for the context', group = RULES_GROUP, tooltip = 'Setups 1, 2, 4, 6, 7 and 8 need this trend. Must be higher than the chart timeframe; otherwise those setups stay off. Only closed bars are used.')
+spreadInput         = input.float(0.0, 'Spread in price units (0 = auto)', group = RULES_GROUP, minval = 0, step = 0.00001, tooltip = 'Auto: gold 0.30, yen pairs 0.007, everything else 0.00007. For other markets enter your own spread.')
+minStopInput        = input.float(10.0, 'Skip setups with a stop closer than (x spread)', group = RULES_GROUP, minval = 0, step = 1)
+exitMainInput       = input.bool(true, 'Close the trade at its main target', group = RULES_GROUP, tooltip = 'On: the whole trade ends at the main target or the stop (the tested exit). Off: it runs to the last target and the next option applies.')
+minRRInput          = input.float(2.0, 'Minimum R:R to the main target', group = RULES_GROUP, minval = 0, step = 0.1, tooltip = 'Setups with less reward than this to their main target are skipped. The notebook card of the 2022 model says to skip under 2R. Lower it to see more signals.')
+slBufferInput       = input.float(0.0, 'SL buffer (x ATR 14)', group = RULES_GROUP, minval = 0, step = 0.05)
+expiryInput         = input.int(30, 'Unfilled limit expires after (bars)', group = RULES_GROUP, minval = 1)
+sweepWindowInput    = input.int(20, 'Sweep to MSS within (bars)', group = RULES_GROUP, minval = 1)
+beInput             = input.bool(true, 'Move SL to entry after TP1 (only if the option above is off)', group = RULES_GROUP)
+kzInput             = input.bool(false, 'Setup 2: only in London or New York killzone', group = RULES_GROUP)
+stop2022Input       = input.string(SWEEP_EXT, 'Setup 2: stop', group = RULES_GROUP, options = [SWEEP_EXT, FVG_FIRST])
+oteInput            = input.string('62%', 'Setup 5: entry level', group = RULES_GROUP, options = ['62%', '70.5%'])
+judasBiasInput      = input.bool(true, 'Setup 4: only with the higher-timeframe trend', group = RULES_GROUP)
+judasMidInput       = input.bool(false, 'Setup 4: longs below / shorts above the midnight open', group = RULES_GROUP)
+
+showMarksInput      = input.bool(true, 'Signal markers', group = VIEW_GROUP, tooltip = 'Small numbered marker on the bar where the setup became known. After the trade: ✓ reached its main target (TP1 if the main-target exit is off), ✗ stopped out.')
+showUnfilledInput   = input.bool(false, 'Keep markers of setups that never filled', group = VIEW_GROUP)
+showBoxesInput      = input.bool(true, 'Entry / SL / TP boxes with prices', group = VIEW_GROUP)
+keepDoneInput       = input.int(1, 'Closed trades kept drawn', group = VIEW_GROUP, minval = 0, maxval = 10)
+boxBarsInput        = input.int(20, 'Box length (bars)', group = VIEW_GROUP, minval = 3, maxval = 200)
+textSizeInput       = input.string(SMALL, 'Text size', group = VIEW_GROUP, options = [TINY, SMALL, NORMAL])
+longColorInput      = input.color(GREEN, 'Long / reward', group = VIEW_GROUP, inline = 'col')
+shortColorInput     = input.color(RED, 'Short / risk', group = VIEW_GROUP, inline = 'col')
+showPanelInput      = input.bool(true, 'Decision panel', group = VIEW_GROUP)
+showDiagInput       = input.bool(false, 'Setup counter (check after the first load)', group = VIEW_GROUP, tooltip = 'Per setup: found (rules met), armed (passed direction and R:R filters), filled, reached the target, stopped, not filled. A setup with 0 found on a long history is a sign that it does not fit this chart timeframe.')
+
+modeInput                       = input.string( HISTORICAL, 'Mode',                     group = SMART_GROUP,    tooltip = modeTooltip, options = [HISTORICAL, PRESENT])
+styleInput                      = input.string( COLORED,    'Style',                    group = SMART_GROUP,    tooltip = styleTooltip,options = [COLORED, MONOCHROME])
+showTrendInput                  = input(        false,      'Color Candles',            group = SMART_GROUP,    tooltip = showTrendTooltip)
+
+showInternalsInput              = input(        true,       'Show Internal Structure',  group = INTERNAL_GROUP, tooltip = showInternalsTooltip)
+showInternalBullInput           = input.string( ALL,        'Bullish Structure',        group = INTERNAL_GROUP, inline = 'ibull', options = [ALL,BOS,CHOCH])
+internalBullColorInput          = input(        GREEN,      '',                         group = INTERNAL_GROUP, inline = 'ibull')
+showInternalBearInput           = input.string( ALL,        'Bearish Structure' ,       group = INTERNAL_GROUP, inline = 'ibear', options = [ALL,BOS,CHOCH])
+internalBearColorInput          = input(        RED,        '',                         group = INTERNAL_GROUP, inline = 'ibear')
+internalFilterConfluenceInput   = input(        false,      'Confluence Filter',        group = INTERNAL_GROUP, tooltip = internalFilterConfluenceTooltip)
+internalStructureSize           = input.string( TINY,       'Internal Label Size',      group = INTERNAL_GROUP, options = [TINY,SMALL,NORMAL])
+
+showStructureInput              = input(        true,       'Show Swing Structure',     group = SWING_GROUP,    tooltip = showStructureTooltip)
+showSwingBullInput              = input.string( ALL,        'Bullish Structure',        group = SWING_GROUP,    inline = 'bull',    options = [ALL,BOS,CHOCH])
+swingBullColorInput             = input(        GREEN,      '',                         group = SWING_GROUP,    inline = 'bull')
+showSwingBearInput              = input.string( ALL,        'Bearish Structure',        group = SWING_GROUP,    inline = 'bear',    options = [ALL,BOS,CHOCH])
+swingBearColorInput             = input(        RED,        '',                         group = SWING_GROUP,    inline = 'bear')
+swingStructureSize              = input.string( SMALL,      'Swing Label Size',         group = SWING_GROUP,    options = [TINY,SMALL,NORMAL])
+showSwingsInput                 = input(        false,      'Show Swings Points',       group = SWING_GROUP,    tooltip = showSwingsTooltip,inline = 'swings')
+swingsLengthInput               = input.int(    50,         '',                         group = SWING_GROUP,    minval = 10,                inline = 'swings')
+showHighLowSwingsInput          = input(        true,       'Show Strong/Weak High/Low',group = SWING_GROUP,    tooltip = showHighLowSwingsTooltip)
+
+showInternalOrderBlocksInput    = input(        true,       'Internal Order Blocks' ,   group = BLOCKS_GROUP,   tooltip = showInternalOrderBlocksTooltip,   inline = 'iob')
+internalOrderBlocksSizeInput    = input.int(    5,          '',                         group = BLOCKS_GROUP,   minval = 1, maxval = 20,                    inline = 'iob')
+showSwingOrderBlocksInput       = input(        false,      'Swing Order Blocks',       group = BLOCKS_GROUP,   tooltip = showSwingOrderBlocksTooltip,      inline = 'ob')
+swingOrderBlocksSizeInput       = input.int(    5,          '',                         group = BLOCKS_GROUP,   minval = 1, maxval = 20,                    inline = 'ob') 
+orderBlockFilterInput           = input.string( 'Atr',      'Order Block Filter',       group = BLOCKS_GROUP,   tooltip = orderBlockFilterTooltip,          options = [ATR, RANGE])
+orderBlockMitigationInput       = input.string( HIGHLOW,    'Order Block Mitigation',   group = BLOCKS_GROUP,   tooltip = orderBlockMitigationTooltip,      options = [CLOSE,HIGHLOW])
+internalBullishOrderBlockColor  = input.color(color.new(#3179f5, 80), 'Internal Bullish OB',    group = BLOCKS_GROUP)
+internalBearishOrderBlockColor  = input.color(color.new(#f77c80, 80), 'Internal Bearish OB',    group = BLOCKS_GROUP)
+swingBullishOrderBlockColor     = input.color(color.new(#1848cc, 80), 'Bullish OB',             group = BLOCKS_GROUP)
+swingBearishOrderBlockColor     = input.color(color.new(#b22833, 80), 'Bearish OB',             group = BLOCKS_GROUP)
+
+showEqualHighsLowsInput         = input(        true,       'Equal High/Low',           group = EQUAL_GROUP,    tooltip = showEqualHighsLowsTooltip)
+equalHighsLowsLengthInput       = input.int(    3,          'Bars Confirmation',        group = EQUAL_GROUP,    tooltip = equalHighsLowsLengthTooltip,      minval = 1)
+equalHighsLowsThresholdInput    = input.float(  0.1,        'Threshold',                group = EQUAL_GROUP,    tooltip = equalHighsLowsThresholdTooltip,   minval = 0, maxval = 0.5, step = 0.1)
+equalHighsLowsSizeInput         = input.string( TINY,       'Label Size',               group = EQUAL_GROUP,    options = [TINY,SMALL,NORMAL])
+
+showFairValueGapsInput          = input(        false,      'Fair Value Gaps',          group = GAPS_GROUP,     tooltip = showFairValueGapsTooltip)
+fairValueGapsThresholdInput     = input(        true,       'Auto Threshold',           group = GAPS_GROUP,     tooltip = fairValueGapsThresholdTooltip)
+fairValueGapsTimeframeInput     = input.timeframe('',       'Timeframe',                group = GAPS_GROUP,     tooltip = fairValueGapsTimeframeTooltip)
+fairValueGapsBullColorInput     = input.color(color.new(#00ff68, 70), 'Bullish FVG' , group = GAPS_GROUP)
+fairValueGapsBearColorInput     = input.color(color.new(#ff0008, 70), 'Bearish FVG' , group = GAPS_GROUP)
+fairValueGapsExtendInput        = input.int(    1,          'Extend FVG',               group = GAPS_GROUP,     tooltip = fairValueGapsExtendTooltip,       minval = 0)
+
+showDailyLevelsInput            = input(        false,      'Daily',    group = LEVELS_GROUP,   inline = 'daily')
+dailyLevelsStyleInput           = input.string( SOLID,      '',         group = LEVELS_GROUP,   inline = 'daily',   options = [SOLID,DASHED,DOTTED])
+dailyLevelsColorInput           = input(        BLUE,       '',         group = LEVELS_GROUP,   inline = 'daily')
+showWeeklyLevelsInput           = input(        false,      'Weekly',   group = LEVELS_GROUP,   inline = 'weekly')
+weeklyLevelsStyleInput          = input.string( SOLID,      '',         group = LEVELS_GROUP,   inline = 'weekly',  options = [SOLID,DASHED,DOTTED])
+weeklyLevelsColorInput          = input(        BLUE,       '',         group = LEVELS_GROUP,   inline = 'weekly')
+showMonthlyLevelsInput          = input(        false,      'Monthly',   group = LEVELS_GROUP,   inline = 'monthly')
+monthlyLevelsStyleInput         = input.string( SOLID,      '',         group = LEVELS_GROUP,   inline = 'monthly', options = [SOLID,DASHED,DOTTED])
+monthlyLevelsColorInput         = input(        BLUE,       '',         group = LEVELS_GROUP,   inline = 'monthly')
+
+showPremiumDiscountZonesInput   = input(        false,      'Premium/Discount Zones',   group = ZONES_GROUP , tooltip = showPremiumDiscountZonesTooltip)
+premiumZoneColorInput           = input.color(  RED,        'Premium Zone',             group = ZONES_GROUP)
+equilibriumZoneColorInput       = input.color(  GRAY,       'Equilibrium Zone',         group = ZONES_GROUP)
+discountZoneColorInput          = input.color(  GREEN,      'Discount Zone',            group = ZONES_GROUP)
+
+//---------------------------------------------------------------------------------------------------------------------}
+//DATA STRUCTURES & VARIABLES
+//---------------------------------------------------------------------------------------------------------------------{
+// @type                            UDT representing alerts as bool fields
+// @field internalBullishBOS        internal structure custom alert
+// @field internalBearishBOS        internal structure custom alert
+// @field internalBullishCHoCH      internal structure custom alert
+// @field internalBearishCHoCH      internal structure custom alert
+// @field swingBullishBOS           swing structure custom alert
+// @field swingBearishBOS           swing structure custom alert
+// @field swingBullishCHoCH         swing structure custom alert
+// @field swingBearishCHoCH         swing structure custom alert
+// @field internalBullishOrderBlock internal order block custom alert
+// @field internalBearishOrderBlock internal order block custom alert
+// @field swingBullishOrderBlock    swing order block custom alert
+// @field swingBearishOrderBlock    swing order block custom alert
+// @field equalHighs                equal high low custom alert
+// @field equalLows                 equal high low custom alert
+// @field bullishFairValueGap       fair value gap custom alert
+// @field bearishFairValueGap       fair value gap custom alert
+type alerts
+    bool internalBullishBOS         = false
+    bool internalBearishBOS         = false
+    bool internalBullishCHoCH       = false
+    bool internalBearishCHoCH       = false
+    bool swingBullishBOS            = false
+    bool swingBearishBOS            = false
+    bool swingBullishCHoCH          = false
+    bool swingBearishCHoCH          = false
+    bool internalBullishOrderBlock  = false
+    bool internalBearishOrderBlock  = false
+    bool swingBullishOrderBlock     = false
+    bool swingBearishOrderBlock     = false
+    bool equalHighs                 = false
+    bool equalLows                  = false
+    bool bullishFairValueGap        = false
+    bool bearishFairValueGap        = false
+    bool newInternalHigh            = false
+    bool newInternalLow             = false
+
+// @type                            UDT representing last swing extremes (top & bottom)
+// @field top                       last top swing price
+// @field bottom                    last bottom swing price
+// @field barTime                   last swing bar time
+// @field barIndex                  last swing bar index
+// @field lastTopTime               last top swing time
+// @field lastBottomTime            last bottom swing time
+type trailingExtremes
+    float top
+    float bottom
+    int barTime
+    int barIndex
+    int lastTopTime
+    int lastBottomTime
+
+// @type                            UDT representing Fair Value Gaps
+// @field top                       top price
+// @field bottom                    bottom price
+// @field bias                      bias (BULLISH or BEARISH)
+// @field topBox                    top box
+// @field bottomBox                 bottom box
+type fairValueGap
+    float top
+    float bottom
+    int bias
+    box topBox
+    box bottomBox
+
+// @type                            UDT representing trend bias
+// @field bias                      BULLISH or BEARISH
+type trend
+    int bias    
+
+// @type                            UDT representing Equal Highs Lows display
+// @field l_ine                     displayed line
+// @field l_abel                    displayed label
+type equalDisplay
+    line l_ine      = na
+    label l_abel    = na
+
+// @type                            UDT representing a pivot point (swing point) 
+// @field currentLevel              current price level
+// @field lastLevel                 last price level
+// @field crossed                   true if price level is crossed
+// @field barTime                   bar time
+// @field barIndex                  bar index    
+type pivot
+    float currentLevel
+    float lastLevel
+    bool crossed
+    int barTime     = time
+    int barIndex    = bar_index
+    int lastBarIndex
+
+// @type                            UDT representing an order block
+// @field barHigh                   bar high
+// @field barLow                    bar low
+// @field barTime                   bar time
+// @field bias                      BULLISH or BEARISH
+type orderBlock
+    float barHigh
+    float barLow
+    int barTime    
+    int bias
+
+// @variable                        current swing pivot high    
+var pivot swingHigh                 = pivot.new(na,na,false)
+// @variable                        current swing pivot low
+var pivot swingLow                  = pivot.new(na,na,false)
+// @variable                        current internal pivot high
+var pivot internalHigh              = pivot.new(na,na,false)
+// @variable                        current internal pivot low
+var pivot internalLow               = pivot.new(na,na,false)
+// @variable                        current equal high pivot
+var pivot equalHigh                 = pivot.new(na,na,false)
+// @variable                        current equal low pivot
+var pivot equalLow                  = pivot.new(na,na,false)
+// @variable                        swing trend bias
+var trend swingTrend                = trend.new(0)
+// @variable                        internal trend bias
+var trend internalTrend             = trend.new(0)
+// @variable                        equal high display
+var equalDisplay equalHighDisplay   = equalDisplay.new()
+// @variable                        equal low display
+var equalDisplay equalLowDisplay    = equalDisplay.new()
+// @variable                        storage for fairValueGap UDTs
+var array<fairValueGap> fairValueGaps = array.new<fairValueGap>()
+// @variable                        storage for parsed highs
+var array<float> parsedHighs        = array.new<float>()
+// @variable                        storage for parsed lows
+var array<float> parsedLows         = array.new<float>()
+// @variable                        storage for raw highs
+var array<float> highs              = array.new<float>()
+// @variable                        storage for raw lows
+var array<float> lows               = array.new<float>()
+// @variable                        storage for bar time values
+var array<int> times                = array.new<int>()
+// @variable                        last trailing swing high and low
+var trailingExtremes trailing       = trailingExtremes.new()
+// @variable                                storage for orderBlock UDTs (swing order blocks)
+var array<orderBlock> swingOrderBlocks      = array.new<orderBlock>()
+// @variable                                storage for orderBlock UDTs (internal order blocks)
+var array<orderBlock> internalOrderBlocks   = array.new<orderBlock>()
+// @variable                                storage for swing order blocks boxes
+var array<box> swingOrderBlocksBoxes        = array.new<box>()
+// @variable                                storage for internal order blocks boxes
+var array<box> internalOrderBlocksBoxes     = array.new<box>()
+// @variable                        color for swing bullish structures
+var swingBullishColor               = styleInput == MONOCHROME ? MONO_BULLISH : swingBullColorInput
+// @variable                        color for swing bearish structures
+var swingBearishColor               = styleInput == MONOCHROME ? MONO_BEARISH : swingBearColorInput
+// @variable                        color for bullish fair value gaps
+var fairValueGapBullishColor        = styleInput == MONOCHROME ? color.new(MONO_BULLISH,70) : fairValueGapsBullColorInput
+// @variable                        color for bearish fair value gaps
+var fairValueGapBearishColor        = styleInput == MONOCHROME ? color.new(MONO_BEARISH,70) : fairValueGapsBearColorInput
+// @variable                        color for premium zone
+var premiumZoneColor                = styleInput == MONOCHROME ? MONO_BEARISH : premiumZoneColorInput
+// @variable                        color for discount zone
+var discountZoneColor               = styleInput == MONOCHROME ? MONO_BULLISH : discountZoneColorInput 
+// @variable                        bar index on current script iteration
+varip int currentBarIndex           = bar_index
+// @variable                        bar index on last script iteration
+varip int lastBarIndex              = bar_index
+// @variable                        alerts in current bar
+alerts currentAlerts                = alerts.new()
+// @variable                        time at start of chart
+var initialTime                     = time
+
+// we create the needed boxes for displaying order blocks at the first execution
+if barstate.isfirst
+    if showSwingOrderBlocksInput
+        for index = 1 to swingOrderBlocksSizeInput
+            swingOrderBlocksBoxes.push(box.new(na,na,na,na,xloc = xloc.bar_time,extend = extend.right))
+    if showInternalOrderBlocksInput
+        for index = 1 to internalOrderBlocksSizeInput
+            internalOrderBlocksBoxes.push(box.new(na,na,na,na,xloc = xloc.bar_time,extend = extend.right))
+
+// @variable                        source to use in bearish order blocks mitigation
+bearishOrderBlockMitigationSource   = orderBlockMitigationInput == CLOSE ? close : high
+// @variable                        source to use in bullish order blocks mitigation
+bullishOrderBlockMitigationSource   = orderBlockMitigationInput == CLOSE ? close : low
+// @variable                        default volatility measure
+atrMeasure                          = ta.atr(200)
+// @variable                        parsed volatility measure by user settings
+volatilityMeasure                   = orderBlockFilterInput == ATR ? atrMeasure : ta.cum(ta.tr)/bar_index
+// @variable                        true if current bar is a high volatility bar
+highVolatilityBar                   = (high - low) >= (2 * volatilityMeasure)
+// @variable                        parsed high
+parsedHigh                          = highVolatilityBar ? low : high
+// @variable                        parsed low
+parsedLow                           = highVolatilityBar ? high : low
+
+// we store current values into the arrays at each bar
+parsedHighs.push(parsedHigh)
+parsedLows.push(parsedLow)
+highs.push(high)
+lows.push(low)
+times.push(time)
+
+//---------------------------------------------------------------------------------------------------------------------}
+//SETUP LAYER DATA STRUCTURES
+//---------------------------------------------------------------------------------------------------------------------{
+// @type                            untaken liquidity level (a confirmed internal or swing pivot)
+type liq
+    float level
+    int   barIdx
+    bool  isSwing
+
+// @type                            fair value gap used by the setups (chart timeframe, confirmed bars only)
+type fvgZ
+    float top
+    float bottom
+    int   bias
+    int   startBar
+    float firstExt
+
+// @type                            untouched higher-timeframe OB or FVG
+type htfZone
+    float top
+    float bottom
+    int   dir
+
+// @type                            one setup from arming to its result
+type setup
+    int    kind
+    int    dir
+    int    armBar
+    float  entry
+    float  sl
+    float  curSl
+    float  tp1
+    float  tp2
+    float  tp3
+    int    nTp
+    int    mainIdx
+    int    hit
+    float  inval
+    int    expiryBar
+    int    winKey
+    int    state
+    string result
+    int    fillBar
+    int    endBar
+    int    refIdx
+    float  legA
+    float  legB
+    box    rBox
+    box    gBox
+    line   eLn
+    line   sLn
+    line   t1Ln
+    line   t2Ln
+    line   t3Ln
+    label  eLb
+    label  sLb
+    label  t1Lb
+    label  t2Lb
+    label  t3Lb
+    label  mk
+
+// @type                            detector state for one direction
+type dirState
+    float swExt
+    int   swExtBar
+    int   swBar
+    int   w22Until
+    float w22Ext
+    int   w22ExtBar
+    bool  contReady  = false
+    int   oteUntil
+    float oteOrigin
+    int   oteOriginIdx
+    int   uniUntil
+    float uniTop
+    float uniBot
+    int   uniCi
+    int   uniRef
+    float uniSweep
+    float jExt
+    int   jExtBar
+    int   jDay
+    bool  idmActive  = false
+    float idmLevel
+    int   idmBos
+    bool  idmSwept   = false
+    bool  poiTouched = false
+    float poiTop
+    float poiBot
+    int   mkBar
+    int   mkCount
+
+var array<liq>    bslList   = array.new<liq>()
+var array<liq>    sslList   = array.new<liq>()
+var array<fvgZ>   fvgList   = array.new<fvgZ>()
+var array<htfZone> htfZones = array.new<htfZone>()
+var array<setup>  setups    = array.new<setup>()
+var array<setup>  doneKeep  = array.new<setup>()
+var dirState      bullS     = dirState.new()
+var dirState      bearS     = dirState.new()
+var array<int>    cFound    = array.new<int>(9, 0)
+var array<int>    cArmed    = array.new<int>(9, 0)
+var array<int>    cFilled   = array.new<int>(9, 0)
+var array<int>    cTp       = array.new<int>(9, 0)
+var array<int>    cSl       = array.new<int>(9, 0)
+var array<int>    cNoFill   = array.new<int>(9, 0)
+var array<float>  opens     = array.new<float>()
+var array<float>  closes    = array.new<float>()
+var array<string> KIND      = array.from('', 'Trend continuation', 'ICT 2022', 'Silver Bullet', 'London Judas', 'OTE', 'Breaker', 'Unicorn', 'IDM into POI')
+
+opens.push(open)
+closes.push(close)
+
+// @function            store a confirmed pivot as untaken liquidity (newest first)
+registerLiquidity(float level, int idx, bool isSwing, bool isHigh) =>
+    array<liq> lst = isHigh ? bslList : sslList
+    lst.unshift(liq.new(level, idx, isSwing))
+    if lst.size() > 80
+        lst.pop()
+
+//---------------------------------------------------------------------------------------------------------------------}
+//USER-DEFINED FUNCTIONS
+//---------------------------------------------------------------------------------------------------------------------{
+// @function            Get the value of the current leg, it can be 0 (bearish) or 1 (bullish)
+// @returns             int
+leg(int size) =>
+    var leg     = 0    
+    newLegHigh  = high[size] > ta.highest( size)
+    newLegLow   = low[size]  < ta.lowest(  size)
+    
+    if newLegHigh
+        leg := BEARISH_LEG
+    else if newLegLow
+        leg := BULLISH_LEG
+    leg
+
+// @function            Identify whether the current value is the start of a new leg (swing)
+// @param leg           (int) Current leg value
+// @returns             bool
+startOfNewLeg(int leg)      => ta.change(leg) != 0
+
+// @function            Identify whether the current level is the start of a new bearish leg (swing)
+// @param leg           (int) Current leg value
+// @returns             bool
+startOfBearishLeg(int leg)  => ta.change(leg) == -1
+
+// @function            Identify whether the current level is the start of a new bullish leg (swing)
+// @param leg           (int) Current leg value
+// @returns             bool
+startOfBullishLeg(int leg)  => ta.change(leg) == +1
+
+// @function            create a new label
+// @param labelTime     bar time coordinate
+// @param labelPrice    price coordinate
+// @param tag           text to display
+// @param labelColor    text color
+// @param labelStyle    label style
+// @returns             label ID
+drawLabel(int labelTime, float labelPrice, string tag, color labelColor, string labelStyle) =>    
+    var label l_abel = na
+
+    if modeInput == PRESENT
+        l_abel.delete()
+
+    l_abel := label.new(chart.point.new(labelTime,na,labelPrice),tag,xloc.bar_time,color=color(na),textcolor=labelColor,style = labelStyle,size = size.small)
+
+// @function            create a new line and label representing an EQH or EQL
+// @param p_ivot        starting pivot
+// @param level         price level of current pivot
+// @param size          how many bars ago was the current pivot detected
+// @param equalHigh     true for EQH, false for EQL
+// @returns             label ID
+drawEqualHighLow(pivot p_ivot, float level, int size, bool equalHigh) =>
+    equalDisplay e_qualDisplay = equalHigh ? equalHighDisplay : equalLowDisplay
+    
+    string tag          = 'EQL'
+    color equalColor    = swingBullishColor
+    string labelStyle   = label.style_label_up
+
+    if equalHigh
+        tag         := 'EQH'
+        equalColor  := swingBearishColor
+        labelStyle  := label.style_label_down
+
+    if modeInput == PRESENT
+        line.delete(    e_qualDisplay.l_ine)
+        label.delete(   e_qualDisplay.l_abel)
+        
+    e_qualDisplay.l_ine     := line.new(chart.point.new(p_ivot.barTime,na,p_ivot.currentLevel), chart.point.new(time[size],na,level), xloc = xloc.bar_time, color = equalColor, style = line.style_dotted)
+    labelPosition           = math.round(0.5*(p_ivot.barIndex + bar_index - size))
+    e_qualDisplay.l_abel    := label.new(chart.point.new(na,labelPosition,level), tag, xloc.bar_index, color = color(na), textcolor = equalColor, style = labelStyle, size = equalHighsLowsSizeInput)
+
+// @function            store current structure and trailing swing points, and also display swing points and equal highs/lows
+// @param size          (int) structure size
+// @param equalHighLow  (bool) true for displaying current highs/lows
+// @param internal      (bool) true for getting internal structures
+// @returns             label ID
+getCurrentStructure(int size,bool equalHighLow = false, bool internal = false) =>        
+    currentLeg              = leg(size)
+    newPivot                = startOfNewLeg(currentLeg)
+    pivotLow                = startOfBullishLeg(currentLeg)
+    pivotHigh               = startOfBearishLeg(currentLeg)
+
+    if newPivot
+        if pivotLow
+            pivot p_ivot    = equalHighLow ? equalLow : internal ? internalLow : swingLow    
+
+            if equalHighLow and math.abs(p_ivot.currentLevel - low[size]) < equalHighsLowsThresholdInput * atrMeasure                
+                drawEqualHighLow(p_ivot, low[size], size, false)
+                currentAlerts.equalLows := true
+
+            p_ivot.lastLevel    := p_ivot.currentLevel
+            p_ivot.lastBarIndex := p_ivot.barIndex
+            p_ivot.currentLevel := low[size]
+            if not equalHighLow
+                registerLiquidity(low[size], bar_index[size], not internal, false)
+                if internal
+                    currentAlerts.newInternalLow := true
+            p_ivot.crossed      := false
+            p_ivot.barTime      := time[size]
+            p_ivot.barIndex     := bar_index[size]
+
+            if not equalHighLow and not internal
+                trailing.bottom         := p_ivot.currentLevel
+                trailing.barTime        := p_ivot.barTime
+                trailing.barIndex       := p_ivot.barIndex
+                trailing.lastBottomTime := p_ivot.barTime
+
+            if showSwingsInput and not internal and not equalHighLow
+                drawLabel(time[size], p_ivot.currentLevel, p_ivot.currentLevel < p_ivot.lastLevel ? 'LL' : 'HL', swingBullishColor, label.style_label_up)            
+        else
+            pivot p_ivot = equalHighLow ? equalHigh : internal ? internalHigh : swingHigh
+
+            if equalHighLow and math.abs(p_ivot.currentLevel - high[size]) < equalHighsLowsThresholdInput * atrMeasure
+                drawEqualHighLow(p_ivot,high[size],size,true)
+                currentAlerts.equalHighs := true               
+
+            p_ivot.lastLevel    := p_ivot.currentLevel
+            p_ivot.lastBarIndex := p_ivot.barIndex
+            p_ivot.currentLevel := high[size]
+            if not equalHighLow
+                registerLiquidity(high[size], bar_index[size], not internal, true)
+                if internal
+                    currentAlerts.newInternalHigh := true
+            p_ivot.crossed      := false
+            p_ivot.barTime      := time[size]
+            p_ivot.barIndex     := bar_index[size]
+
+            if not equalHighLow and not internal
+                trailing.top            := p_ivot.currentLevel
+                trailing.barTime        := p_ivot.barTime
+                trailing.barIndex       := p_ivot.barIndex
+                trailing.lastTopTime    := p_ivot.barTime
+
+            if showSwingsInput and not internal and not equalHighLow
+                drawLabel(time[size], p_ivot.currentLevel, p_ivot.currentLevel > p_ivot.lastLevel ? 'HH' : 'LH', swingBearishColor, label.style_label_down)
+                
+// @function                draw line and label representing a structure
+// @param p_ivot            base pivot point
+// @param tag               test to display
+// @param structureColor    base color
+// @param lineStyle         line style
+// @param labelStyle        label style
+// @param labelSize         text size
+// @returns                 label ID
+drawStructure(pivot p_ivot, string tag, color structureColor, string lineStyle, string labelStyle, string labelSize) =>    
+    var line l_ine      = line.new(na,na,na,na,xloc = xloc.bar_time)
+    var label l_abel    = label.new(na,na)
+
+    if modeInput == PRESENT
+        l_ine.delete()
+        l_abel.delete()
+
+    l_ine   := line.new(chart.point.new(p_ivot.barTime,na,p_ivot.currentLevel), chart.point.new(time,na,p_ivot.currentLevel), xloc.bar_time, color=structureColor, style=lineStyle)
+    l_abel  := label.new(chart.point.new(na,math.round(0.5*(p_ivot.barIndex+bar_index)),p_ivot.currentLevel), tag, xloc.bar_index, color=color(na), textcolor=structureColor, style=labelStyle, size = labelSize)
+
+// @function            delete order blocks
+// @param internal      true for internal order blocks
+// @returns             orderBlock ID
+deleteOrderBlocks(bool internal = false) =>
+    array<orderBlock> orderBlocks = internal ? internalOrderBlocks : swingOrderBlocks
+
+    for [index,eachOrderBlock] in orderBlocks
+        bool crossedOderBlock = false
+        
+        if bearishOrderBlockMitigationSource > eachOrderBlock.barHigh and eachOrderBlock.bias == BEARISH
+            crossedOderBlock := true
+            if internal
+                currentAlerts.internalBearishOrderBlock := true
+            else
+                currentAlerts.swingBearishOrderBlock    := true
+        else if bullishOrderBlockMitigationSource < eachOrderBlock.barLow and eachOrderBlock.bias == BULLISH
+            crossedOderBlock := true
+            if internal
+                currentAlerts.internalBullishOrderBlock := true
+            else
+                currentAlerts.swingBullishOrderBlock    := true
+        if crossedOderBlock                    
+            orderBlocks.remove(index)            
+
+// @function            fetch and store order blocks
+// @param p_ivot        base pivot point
+// @param internal      true for internal order blocks
+// @param bias          BULLISH or BEARISH
+// @returns             void
+storeOrdeBlock(pivot p_ivot,bool internal = false,int bias) =>
+    if true // changed: stored even when hidden (setups use them)
+
+        array<float> a_rray = na
+        int parsedIndex = na
+
+        if bias == BEARISH
+            a_rray      := parsedHighs.slice(p_ivot.barIndex,bar_index)
+            parsedIndex := p_ivot.barIndex + a_rray.indexof(a_rray.max())  
+        else
+            a_rray      := parsedLows.slice(p_ivot.barIndex,bar_index)
+            parsedIndex := p_ivot.barIndex + a_rray.indexof(a_rray.min())                        
+
+        orderBlock o_rderBlock          = orderBlock.new(parsedHighs.get(parsedIndex), parsedLows.get(parsedIndex), times.get(parsedIndex),bias)
+        array<orderBlock> orderBlocks   = internal ? internalOrderBlocks : swingOrderBlocks
+        
+        if orderBlocks.size() >= 100
+            orderBlocks.pop()
+        orderBlocks.unshift(o_rderBlock)
+
+// @function            draw order blocks as boxes
+// @param internal      true for internal order blocks
+// @returns             void
+drawOrderBlocks(bool internal = false) =>        
+    array<orderBlock> orderBlocks = internal ? internalOrderBlocks : swingOrderBlocks
+    orderBlocksSize = orderBlocks.size()
+
+    if orderBlocksSize > 0        
+        maxOrderBlocks                      = internal ? internalOrderBlocksSizeInput : swingOrderBlocksSizeInput
+        array<orderBlock> parsedOrdeBlocks  = orderBlocks.slice(0, math.min(maxOrderBlocks,orderBlocksSize))
+        array<box> b_oxes                   = internal ? internalOrderBlocksBoxes : swingOrderBlocksBoxes        
+
+        for [index,eachOrderBlock] in parsedOrdeBlocks
+            orderBlockColor = styleInput == MONOCHROME ? (eachOrderBlock.bias == BEARISH ? color.new(MONO_BEARISH,80) : color.new(MONO_BULLISH,80)) : internal ? (eachOrderBlock.bias == BEARISH ? internalBearishOrderBlockColor : internalBullishOrderBlockColor) : (eachOrderBlock.bias == BEARISH ? swingBearishOrderBlockColor : swingBullishOrderBlockColor)
+
+            box b_ox        = b_oxes.get(index)
+            b_ox.set_top_left_point(    chart.point.new(eachOrderBlock.barTime,na,eachOrderBlock.barHigh))
+            b_ox.set_bottom_right_point(chart.point.new(last_bar_time,na,eachOrderBlock.barLow))        
+            b_ox.set_border_color(      internal ? na : orderBlockColor)
+            b_ox.set_bgcolor(           orderBlockColor)
+
+// @function            detect and draw structures, also detect and store order blocks
+// @param internal      true for internal structures or order blocks
+// @returns             void
+displayStructure(bool internal = false) =>
+    var bullishBar = true
+    var bearishBar = true
+
+    if internalFilterConfluenceInput
+        bullishBar := high - math.max(close, open) > math.min(close, open - low)
+        bearishBar := high - math.max(close, open) < math.min(close, open - low)
+    
+    pivot p_ivot    = internal ? internalHigh : swingHigh
+    trend t_rend    = internal ? internalTrend : swingTrend
+
+    lineStyle       = internal ? line.style_dashed : line.style_solid
+    labelSize       = internal ? internalStructureSize : swingStructureSize
+
+    extraCondition  = internal ? internalHigh.currentLevel != swingHigh.currentLevel and bullishBar : true
+    bullishColor    = styleInput == MONOCHROME ? MONO_BULLISH : internal ? internalBullColorInput : swingBullColorInput
+
+    if ta.crossover(close,p_ivot.currentLevel) and not p_ivot.crossed and extraCondition
+        string tag = t_rend.bias == BEARISH ? CHOCH : BOS
+
+        if internal
+            currentAlerts.internalBullishCHoCH  := tag == CHOCH
+            currentAlerts.internalBullishBOS    := tag == BOS
+        else
+            currentAlerts.swingBullishCHoCH     := tag == CHOCH
+            currentAlerts.swingBullishBOS       := tag == BOS
+
+        p_ivot.crossed  := true
+        t_rend.bias     := BULLISH
+
+        displayCondition = internal ? showInternalsInput and (showInternalBullInput == ALL or (showInternalBullInput == BOS and tag != CHOCH) or (showInternalBullInput == CHOCH and tag == CHOCH)) : showStructureInput and (showSwingBullInput == ALL or (showSwingBullInput == BOS and tag != CHOCH) or (showSwingBullInput == CHOCH and tag == CHOCH))
+
+        if displayCondition                        
+            drawStructure(p_ivot,tag,bullishColor,lineStyle,label.style_label_down,labelSize)
+
+        if true // changed: stored even when hidden (setups use them)
+            storeOrdeBlock(p_ivot,internal,BULLISH)
+
+    p_ivot          := internal ? internalLow : swingLow    
+    extraCondition  := internal ? internalLow.currentLevel != swingLow.currentLevel and bearishBar : true
+    bearishColor    = styleInput == MONOCHROME ? MONO_BEARISH : internal ? internalBearColorInput : swingBearColorInput
+
+    if ta.crossunder(close,p_ivot.currentLevel) and not p_ivot.crossed and extraCondition
+        string tag = t_rend.bias == BULLISH ? CHOCH : BOS
+
+        if internal
+            currentAlerts.internalBearishCHoCH  := tag == CHOCH
+            currentAlerts.internalBearishBOS    := tag == BOS
+        else
+            currentAlerts.swingBearishCHoCH     := tag == CHOCH
+            currentAlerts.swingBearishBOS       := tag == BOS
+
+        p_ivot.crossed := true
+        t_rend.bias := BEARISH
+
+        displayCondition = internal ? showInternalsInput and (showInternalBearInput == ALL or (showInternalBearInput == BOS and tag != CHOCH) or (showInternalBearInput == CHOCH and tag == CHOCH)) : showStructureInput and (showSwingBearInput == ALL or (showSwingBearInput == BOS and tag != CHOCH) or (showSwingBearInput == CHOCH and tag == CHOCH))
+        
+        if displayCondition                        
+            drawStructure(p_ivot,tag,bearishColor,lineStyle,label.style_label_up,labelSize)
+
+        if true // changed: stored even when hidden (setups use them)
+            storeOrdeBlock(p_ivot,internal,BEARISH)
+
+// @function            draw one fair value gap box (each fair value gap has two boxes)
+// @param leftTime      left time coordinate
+// @param rightTime     right time coordinate
+// @param topPrice      top price level
+// @param bottomPrice   bottom price level
+// @param boxColor      box color
+// @returns             box ID
+fairValueGapBox(leftTime,rightTime,topPrice,bottomPrice,boxColor) => box.new(chart.point.new(leftTime,na,topPrice),chart.point.new(rightTime + fairValueGapsExtendInput * (time-time[1]),na,bottomPrice), xloc=xloc.bar_time, border_color = boxColor, bgcolor = boxColor)
+
+// @function            delete fair value gaps
+// @returns             fairValueGap ID
+deleteFairValueGaps() =>
+    for [index,eachFairValueGap] in fairValueGaps
+        if (low < eachFairValueGap.bottom and eachFairValueGap.bias == BULLISH) or (high > eachFairValueGap.top and eachFairValueGap.bias == BEARISH)
+            eachFairValueGap.topBox.delete()
+            eachFairValueGap.bottomBox.delete()
+            fairValueGaps.remove(index)
+    
+// @function            draw fair value gaps
+// @returns             fairValueGap ID
+drawFairValueGaps() => 
+    [lastClose, lastOpen, lastTime, currentHigh, currentLow, currentTime, last2High, last2Low] = request.security(syminfo.tickerid, fairValueGapsTimeframeInput, [close[1], open[1], time[1], high[0], low[0], time[0], high[2], low[2]],lookahead = barmerge.lookahead_on)
+
+    barDeltaPercent     = (lastClose - lastOpen) / (lastOpen * 100)
+    newTimeframe        = timeframe.change(fairValueGapsTimeframeInput)
+    threshold           = fairValueGapsThresholdInput ? ta.cum(math.abs(newTimeframe ? barDeltaPercent : 0)) / bar_index * 2 : 0
+
+    bullishFairValueGap = currentLow > last2High and lastClose > last2High and barDeltaPercent > threshold and newTimeframe
+    bearishFairValueGap = currentHigh < last2Low and lastClose < last2Low and -barDeltaPercent > threshold and newTimeframe
+
+    if bullishFairValueGap
+        currentAlerts.bullishFairValueGap := true
+        fairValueGaps.unshift(fairValueGap.new(currentLow,last2High,BULLISH,fairValueGapBox(lastTime,currentTime,currentLow,math.avg(currentLow,last2High),fairValueGapBullishColor),fairValueGapBox(lastTime,currentTime,math.avg(currentLow,last2High),last2High,fairValueGapBullishColor)))
+    if bearishFairValueGap
+        currentAlerts.bearishFairValueGap := true
+        fairValueGaps.unshift(fairValueGap.new(currentHigh,last2Low,BEARISH,fairValueGapBox(lastTime,currentTime,currentHigh,math.avg(currentHigh,last2Low),fairValueGapBearishColor),fairValueGapBox(lastTime,currentTime,math.avg(currentHigh,last2Low),last2Low,fairValueGapBearishColor)))
+
+// @function            get line style from string
+// @param style         line style
+// @returns             string
+getStyle(string style) =>
+    switch style
+        SOLID => line.style_solid
+        DASHED => line.style_dashed
+        DOTTED => line.style_dotted
+
+// @function            draw MultiTimeFrame levels
+// @param timeframe     base timeframe
+// @param sameTimeframe true if chart timeframe is same as base timeframe
+// @param style         line style
+// @param levelColor    line and text color
+// @returns             void
+drawLevels(string timeframe, bool sameTimeframe, string style, color levelColor) =>
+    [topLevel, bottomLevel, leftTime, rightTime] = request.security(syminfo.tickerid, timeframe, [high[1], low[1], time[1], time],lookahead = barmerge.lookahead_on)
+
+    float parsedTop         = sameTimeframe ? high : topLevel
+    float parsedBottom      = sameTimeframe ? low : bottomLevel    
+
+    int parsedLeftTime      = sameTimeframe ? time : leftTime
+    int parsedRightTime     = sameTimeframe ? time : rightTime
+
+    int parsedTopTime       = time
+    int parsedBottomTime    = time
+
+    if not sameTimeframe
+        int leftIndex               = times.binary_search_rightmost(parsedLeftTime)
+        int rightIndex              = times.binary_search_rightmost(parsedRightTime)
+
+        array<int> timeArray        = times.slice(leftIndex,rightIndex)
+        array<float> topArray       = highs.slice(leftIndex,rightIndex)
+        array<float> bottomArray    = lows.slice(leftIndex,rightIndex)
+
+        parsedTopTime               := timeArray.size() > 0 ? timeArray.get(topArray.indexof(topArray.max())) : initialTime
+        parsedBottomTime            := timeArray.size() > 0 ? timeArray.get(bottomArray.indexof(bottomArray.min())) : initialTime
+
+    var line topLine        = line.new(na, na, na, na, xloc = xloc.bar_time, color = levelColor, style = getStyle(style))
+    var line bottomLine     = line.new(na, na, na, na, xloc = xloc.bar_time, color = levelColor, style = getStyle(style))
+    var label topLabel      = label.new(na, na, xloc = xloc.bar_time, text = str.format('P{0}H',timeframe), color=color(na), textcolor = levelColor, size = size.small, style = label.style_label_left)
+    var label bottomLabel   = label.new(na, na, xloc = xloc.bar_time, text = str.format('P{0}L',timeframe), color=color(na), textcolor = levelColor, size = size.small, style = label.style_label_left)
+
+    topLine.set_first_point(    chart.point.new(parsedTopTime,na,parsedTop))
+    topLine.set_second_point(   chart.point.new(last_bar_time + 20 * (time-time[1]),na,parsedTop))   
+    topLabel.set_point(         chart.point.new(last_bar_time + 20 * (time-time[1]),na,parsedTop))
+
+    bottomLine.set_first_point( chart.point.new(parsedBottomTime,na,parsedBottom))    
+    bottomLine.set_second_point(chart.point.new(last_bar_time + 20 * (time-time[1]),na,parsedBottom))
+    bottomLabel.set_point(      chart.point.new(last_bar_time + 20 * (time-time[1]),na,parsedBottom))
+
+// @function            true if chart timeframe is higher than provided timeframe
+// @param timeframe     timeframe to check
+// @returns             bool
+higherTimeframe(string timeframe) => timeframe.in_seconds() > timeframe.in_seconds(timeframe)
+
+// @function            update trailing swing points
+// @returns             int
+updateTrailingExtremes() =>
+    trailing.top            := math.max(high,trailing.top)
+    trailing.lastTopTime    := trailing.top == high ? time : trailing.lastTopTime
+    trailing.bottom         := math.min(low,trailing.bottom)
+    trailing.lastBottomTime := trailing.bottom == low ? time : trailing.lastBottomTime
+
+// @function            draw trailing swing points
+// @returns             void
+drawHighLowSwings() =>
+    var line topLine        = line.new(na, na, na, na, color = swingBearishColor, xloc = xloc.bar_time)
+    var line bottomLine     = line.new(na, na, na, na, color = swingBullishColor, xloc = xloc.bar_time)
+    var label topLabel      = label.new(na, na, color=color(na), textcolor = swingBearishColor, xloc = xloc.bar_time, style = label.style_label_down, size = size.tiny)
+    var label bottomLabel   = label.new(na, na, color=color(na), textcolor = swingBullishColor, xloc = xloc.bar_time, style = label.style_label_up, size = size.tiny)
+
+    rightTimeBar            = last_bar_time + 20 * (time - time[1])
+
+    topLine.set_first_point(    chart.point.new(trailing.lastTopTime, na, trailing.top))
+    topLine.set_second_point(   chart.point.new(rightTimeBar, na, trailing.top))
+    topLabel.set_point(         chart.point.new(rightTimeBar, na, trailing.top))
+    topLabel.set_text(          swingTrend.bias == BEARISH ? 'Strong High' : 'Weak High')
+
+    bottomLine.set_first_point( chart.point.new(trailing.lastBottomTime, na, trailing.bottom))
+    bottomLine.set_second_point(chart.point.new(rightTimeBar, na, trailing.bottom))
+    bottomLabel.set_point(      chart.point.new(rightTimeBar, na, trailing.bottom))
+    bottomLabel.set_text(       swingTrend.bias == BULLISH ? 'Strong Low' : 'Weak Low')
+
+// @function            draw a zone with a label and a box
+// @param labelLevel    price level for label
+// @param labelIndex    bar index for label
+// @param top           top price level for box
+// @param bottom        bottom price level for box
+// @param tag           text to display
+// @param zoneColor     base color
+// @param style         label style
+// @returns             void
+drawZone(float labelLevel, int labelIndex, float top, float bottom, string tag, color zoneColor, string style) =>
+    var label l_abel    = label.new(na,na,text = tag, color=color(na),textcolor = zoneColor, style = style, size = size.small)
+    var box b_ox        = box.new(na,na,na,na,bgcolor = color.new(zoneColor,80),border_color = color(na), xloc = xloc.bar_time)
+
+    b_ox.set_top_left_point(    chart.point.new(trailing.barTime,na,top))
+    b_ox.set_bottom_right_point(chart.point.new(last_bar_time,na,bottom))
+
+    l_abel.set_point(           chart.point.new(na,labelIndex,labelLevel))
+
+// @function            draw premium/discount zones
+// @returns             void
+drawPremiumDiscountZones() =>
+    drawZone(trailing.top, math.round(0.5*(trailing.barIndex + last_bar_index)), trailing.top, 0.95*trailing.top + 0.05*trailing.bottom, 'Premium', premiumZoneColor, label.style_label_down)
+
+    equilibriumLevel = math.avg(trailing.top, trailing.bottom)
+    drawZone(equilibriumLevel, last_bar_index, 0.525*trailing.top + 0.475*trailing.bottom, 0.525*trailing.bottom + 0.475*trailing.top, 'Equilibrium', equilibriumZoneColorInput, label.style_label_left)
+
+    drawZone(trailing.bottom, math.round(0.5*(trailing.barIndex + last_bar_index)), 0.95*trailing.bottom + 0.05*trailing.top, trailing.bottom, 'Discount', discountZoneColor, label.style_label_up)
+
+//---------------------------------------------------------------------------------------------------------------------}
+//MUTABLE VARIABLES & EXECUTION
+//---------------------------------------------------------------------------------------------------------------------{
+parsedOpen  = showTrendInput ? open : na
+candleColor = internalTrend.bias == BULLISH ? swingBullishColor : swingBearishColor
+plotcandle(parsedOpen,high,low,close,color = candleColor, wickcolor = candleColor, bordercolor = candleColor)
+
+updateTrailingExtremes() // changed: always updated (setups use them)
+if showHighLowSwingsInput or showPremiumDiscountZonesInput
+
+    if showHighLowSwingsInput
+        drawHighLowSwings()
+
+    if showPremiumDiscountZonesInput
+        drawPremiumDiscountZones()
+
+if showFairValueGapsInput
+    deleteFairValueGaps()
+
+getCurrentStructure(swingsLengthInput,false)
+getCurrentStructure(5,false,true)
+
+if showEqualHighsLowsInput
+    getCurrentStructure(equalHighsLowsLengthInput,true)
+
+// changed: always evaluated (setups use the breaks and the order blocks); drawing still follows the inputs
+displayStructure(true)
+displayStructure()
+deleteOrderBlocks(true)
+deleteOrderBlocks()
+
+if showFairValueGapsInput
+    drawFairValueGaps()
+
+if barstate.islastconfirmedhistory or barstate.islast
+    if showInternalOrderBlocksInput        
+        drawOrderBlocks(true)
+        
+    if showSwingOrderBlocksInput        
+        drawOrderBlocks()
+
+lastBarIndex    := currentBarIndex
+currentBarIndex := bar_index
+newBar          = currentBarIndex != lastBarIndex
+
+if barstate.islastconfirmedhistory or (barstate.isrealtime and newBar)
+    if showDailyLevelsInput and not higherTimeframe('D')
+        drawLevels('D',timeframe.isdaily,dailyLevelsStyleInput,dailyLevelsColorInput)
+
+    if showWeeklyLevelsInput and not higherTimeframe('W')
+        drawLevels('W',timeframe.isweekly,weeklyLevelsStyleInput,weeklyLevelsColorInput)
+
+    if showMonthlyLevelsInput and not higherTimeframe('M')
+        drawLevels('M',timeframe.ismonthly,monthlyLevelsStyleInput,monthlyLevelsColorInput)
+
+//---------------------------------------------------------------------------------------------------------------------}
+//ALERTS
+//---------------------------------------------------------------------------------------------------------------------{
+alertcondition(currentAlerts.internalBullishBOS,        'Internal Bullish BOS',         'Internal Bullish BOS formed')
+alertcondition(currentAlerts.internalBullishCHoCH,      'Internal Bullish CHoCH',       'Internal Bullish CHoCH formed')
+alertcondition(currentAlerts.internalBearishBOS,        'Internal Bearish BOS',         'Internal Bearish BOS formed')
+alertcondition(currentAlerts.internalBearishCHoCH,      'Internal Bearish CHoCH',       'Internal Bearish CHoCH formed')
+
+alertcondition(currentAlerts.swingBullishBOS,           'Bullish BOS',                  'Internal Bullish BOS formed')
+alertcondition(currentAlerts.swingBullishCHoCH,         'Bullish CHoCH',                'Internal Bullish CHoCH formed')
+alertcondition(currentAlerts.swingBearishBOS,           'Bearish BOS',                  'Bearish BOS formed')
+alertcondition(currentAlerts.swingBearishCHoCH,         'Bearish CHoCH',                'Bearish CHoCH formed')
+
+alertcondition(currentAlerts.internalBullishOrderBlock, 'Bullish Internal OB Breakout', 'Price broke bullish internal OB')
+alertcondition(currentAlerts.internalBearishOrderBlock, 'Bearish Internal OB Breakout', 'Price broke bearish internal OB')
+alertcondition(currentAlerts.swingBullishOrderBlock,    'Bullish Swing OB Breakout',    'Price broke bullish swing OB')
+alertcondition(currentAlerts.swingBearishOrderBlock,    'Bearish Swing OB Breakout',    'Price broke bearish swing OB')
+
+alertcondition(currentAlerts.equalHighs,                'Equal Highs',                  'Equal highs detected')
+alertcondition(currentAlerts.equalLows,                 'Equal Lows',                   'Equal lows detected')
+
+alertcondition(currentAlerts.bullishFairValueGap,       'Bullish FVG',                  'Bullish FVG formed')
+alertcondition(currentAlerts.bearishFairValueGap,       'Bearish FVG',                  'Bearish FVG formed')
+
+//---------------------------------------------------------------------------------------------------------------------}
+
+//---------------------------------------------------------------------------------------------------------------------}
+//SETUP LAYER (SMC Complete Notebook, Part 5) -- everything below is new; it only reads the LuxAlgo engine above
+//---------------------------------------------------------------------------------------------------------------------{
+NY                  = 'America/New_York'
+atr14               = ta.atr(14)
+slBuffer            = slBufferInput * atr14
+oteFib              = oteInput == '70.5%' ? 0.705 : 0.62
+
+// sessions in New York time (the time zone handles daylight saving)
+nyHour              = hour(time, NY)
+nyDow               = dayofweek(time, NY)
+nyDate              = year(time, NY) * 10000 + month(time, NY) * 100 + dayofmonth(time, NY)
+isWeekday           = nyDow >= dayofweek.monday and nyDow <= dayofweek.friday
+tfSec               = timeframe.in_seconds()
+inAsia              = timeframe.isintraday and nyHour >= 20 and nyDow >= dayofweek.sunday and nyDow <= dayofweek.thursday
+inLondon            = timeframe.isintraday and isWeekday and nyHour >= 2 and nyHour < 5
+inNewYork           = timeframe.isintraday and isWeekday and nyHour >= 7 and nyHour < 10
+sbId                = timeframe.isintraday and isWeekday ? (nyHour == 3 ? 1 : nyHour == 10 ? 2 : nyHour == 14 ? 3 : 0) : 0
+sbKey               = sbId > 0 ? nyDate * 10 + sbId : 0
+sbTfOk              = timeframe.isintraday and tfSec <= 900
+judasTfOk           = timeframe.isintraday and tfSec <= 3600
+
+var float asiaHi    = na
+var float asiaLo    = na
+var bool  asiaReady = false
+var float midOpen   = na
+var int   sbUsed    = 0
+var string lastClosed = '—'
+
+if inAsia and not inAsia[1]
+    asiaHi    := high
+    asiaLo    := low
+    asiaReady := false
+else if inAsia
+    asiaHi    := math.max(asiaHi, high)
+    asiaLo    := math.min(asiaLo, low)
+if inAsia[1] and not inAsia
+    asiaReady := true
+if nyDate != nyDate[1]
+    midOpen := open
+londonEnded         = inLondon[1] and not inLondon
+
+[pdh, pdl]          = request.security(syminfo.tickerid, 'D', [high[1], low[1]], lookahead = barmerge.lookahead_on)
+
+spreadPx            = spreadInput > 0 ? spreadInput : str.contains(syminfo.ticker, 'XAU') or str.contains(syminfo.ticker, 'GOLD') ? 0.30 : str.contains(syminfo.ticker, 'JPY') ? 0.007 : 0.00007
+
+// @function            LuxAlgo structure (pivot length 5) evaluated on the higher timeframe; every value is from the last CLOSED bar
+htfContext() =>
+    var array<float> aH = array.new<float>()
+    var array<float> aL = array.new<float>()
+    var int   lg   = 0
+    var int   bias = 0
+    var float pH   = na
+    var float pL   = na
+    var int   pHi  = 0
+    var int   pLi  = 0
+    var bool  pHx  = false
+    var bool  pLx  = false
+    var float top  = na
+    var float bot  = na
+    float atrH = ta.atr(200)
+    float hh   = ta.highest(5)
+    float ll   = ta.lowest(5)
+    bool  hv   = not na(atrH) and high - low >= 2 * atrH
+    aH.push(hv ? low : high)
+    aL.push(hv ? high : low)
+    top := na(top) ? top : math.max(top, high)
+    bot := na(bot) ? bot : math.min(bot, low)
+    if high[5] > hh
+        lg := 0
+    else if low[5] < ll
+        lg := 1
+    int lgChange = lg - nz(lg[1], lg)
+    if lgChange == 1
+        pL  := low[5]
+        pLi := bar_index - 5
+        pLx := false
+        bot := low[5]
+    else if lgChange == -1
+        pH  := high[5]
+        pHi := bar_index - 5
+        pHx := false
+        top := high[5]
+    int   brk = 0
+    int   bos = 0
+    float obT = na
+    float obB = na
+    if close > pH and close[1] <= pH[1] and not pHx
+        brk  := 1
+        bos  := bias == 1 ? 1 : 0
+        pHx  := true
+        bias := 1
+        if pHi < bar_index
+            array<float> a = aL.slice(pHi, bar_index)
+            int k = pHi + a.indexof(a.min())
+            obT := math.max(aH.get(k), aL.get(k))
+            obB := math.min(aH.get(k), aL.get(k))
+    if close < pL and close[1] >= pL[1] and not pLx
+        brk  := -1
+        bos  := bias == -1 ? -1 : 0
+        pLx  := true
+        bias := -1
+        if pLi < bar_index
+            array<float> a = aH.slice(pLi, bar_index)
+            int k = pLi + a.indexof(a.max())
+            obT := math.max(aH.get(k), aL.get(k))
+            obB := math.min(aH.get(k), aL.get(k))
+    float dl  = (close[1] - open[1]) / (open[1] * 100)
+    float cum = ta.cum(bar_index >= 2 ? math.abs(nz(dl)) : 0.0)
+    float th  = cum / math.max(bar_index, 1) * 2
+    int   gD  = low > high[2] and close[1] > high[2] and dl > th ? 1 : high < low[2] and close[1] < low[2] and -dl > th ? -1 : 0
+    float gT  = gD == 1 ? low : gD == -1 ? low[2] : na
+    float gB  = gD == 1 ? high[2] : gD == -1 ? high : na
+    [time[1], bias[1], top[1], bot[1], brk[1], bos[1], obT[1], obB[1], gD[1], gT[1], gB[1]]
+
+// offset [1] + lookahead_on = the last closed higher-timeframe bar, the same in history and in real time
+[hT, hBiasRaw, hTopRaw, hBotRaw, hBrkRaw, hBosRaw, hObT, hObB, hGapD, hGapT, hGapB] = request.security(syminfo.tickerid, htfInput, htfContext(), lookahead = barmerge.lookahead_on)
+htfOk               = timeframe.in_seconds() < timeframe.in_seconds(htfInput)
+htfNew              = htfOk and not na(hT) and (na(hT[1]) or hT != hT[1])
+hBias               = htfOk ? nz(hBiasRaw) : 0
+hBrk                = htfNew ? nz(hBrkRaw) : 0
+hBos                = htfNew ? nz(hBosRaw) : 0
+var float hTop      = na
+var float hBot      = na
+if htfNew
+    hTop := hTopRaw
+    hBot := hBotRaw
+    if hBrk != 0 and not na(hObT)
+        htfZones.unshift(htfZone.new(hObT, hObB, hBrk))
+    if nz(hGapD) != 0
+        htfZones.unshift(htfZone.new(hGapT, hGapB, hGapD))
+    while htfZones.size() > 40
+        htfZones.pop()
+hTop := na(hTop) ? hTop : math.max(hTop, high)
+hBot := na(hBot) ? hBot : math.min(hBot, low)
+hEq                 = (hTop + hBot) / 2
+// first touch of a higher-timeframe zone in discount (longs) or premium (shorts); a touched zone is used up
+bool hTouchBull     = false
+bool hTouchBear     = false
+if htfZones.size() > 0
+    for i = htfZones.size() - 1 to 0
+        htfZone z = htfZones.get(i)
+        if low <= z.top and high >= z.bottom
+            float mz = math.avg(z.top, z.bottom)
+            if not na(hEq) and z.dir == hBias
+                if z.dir == 1 and hEq > mz
+                    hTouchBull := true
+                if z.dir == -1 and hEq < mz
+                    hTouchBear := true
+            htfZones.remove(i)
+
+// fair value gaps for the setups: same rule and auto threshold as the LuxAlgo FVG, chart timeframe, no lookahead
+fvgDelta            = (close[1] - open[1]) / (open[1] * 100)
+fvgCum              = ta.cum(math.abs(nz(fvgDelta)))
+fvgThr              = fairValueGapsThresholdInput ? fvgCum / math.max(bar_index, 1) * 2 : 0.0
+bullFvgNow          = low > high[2] and close[1] > high[2] and fvgDelta > fvgThr
+bearFvgNow          = high < low[2] and close[1] < low[2] and -fvgDelta > fvgThr
+
+if fvgList.size() > 0
+    for i = fvgList.size() - 1 to 0
+        fvgZ fz = fvgList.get(i)
+        if (fz.bias == BULLISH and low < fz.bottom) or (fz.bias == BEARISH and high > fz.top)
+            fvgList.remove(i)
+if bullFvgNow
+    fvgList.unshift(fvgZ.new(low, high[2], BULLISH, bar_index - 2, low[2]))
+if bearFvgNow
+    fvgList.unshift(fvgZ.new(low[2], high, BEARISH, bar_index - 2, high[2]))
+if fvgList.size() > 40
+    fvgList.pop()
+
+// liquidity taken on this bar (wick through an untaken pivot)
+bool sslTaken = false
+bool bslTaken = false
+if sslList.size() > 0
+    for i = sslList.size() - 1 to 0
+        if low < sslList.get(i).level
+            sslList.remove(i)
+            sslTaken := true
+if bslList.size() > 0
+    for i = bslList.size() - 1 to 0
+        if high > bslList.get(i).level
+            bslList.remove(i)
+            bslTaken := true
+
+//---------------------------------------------------------------------------------------------------------------------}
+//SETUP LAYER FUNCTIONS
+//---------------------------------------------------------------------------------------------------------------------{
+// @function            true if price a is beyond price b in direction d (above for longs, below for shorts)
+isBeyond(float a, float b, int d) => d > 0 ? a > b : a < b
+
+tpAt(setup s, int k) => k == 0 ? s.tp1 : k == 1 ? s.tp2 : s.tp3
+
+fmtP(float p) => str.tostring(p, format.mintick)
+
+rMult(setup s, float p) => math.abs(p - s.entry) / math.max(math.abs(s.entry - s.sl), syminfo.mintick)
+
+// @function            lowest low (longs) or highest high (shorts) from a bar to now, with its bar index
+legOrigin(int d, int fromIdx) =>
+    float v  = na
+    int   vi = na
+    if not na(fromIdx) and fromIdx >= 0 and fromIdx <= bar_index
+        array<float> a = d > 0 ? lows.slice(fromIdx, bar_index + 1) : highs.slice(fromIdx, bar_index + 1)
+        v  := d > 0 ? a.min() : a.max()
+        vi := fromIdx + a.indexof(v)
+    [v, vi]
+
+// @function            highest high (longs) or lowest low (shorts) from a bar to now
+legExtreme(int d, int fromIdx) =>
+    float v = na
+    if not na(fromIdx) and fromIdx >= 0 and fromIdx <= bar_index
+        array<float> a = d > 0 ? highs.slice(fromIdx, bar_index + 1) : lows.slice(fromIdx, bar_index + 1)
+        v := d > 0 ? a.max() : a.min()
+    v
+
+// @function            order block of a break, LuxAlgo definition (extreme parsed candle between the broken pivot and the break)
+obOf(int d, int fromIdx) =>
+    float t = na
+    float b = na
+    if not na(fromIdx) and fromIdx >= 0 and fromIdx < bar_index
+        array<float> a = d > 0 ? parsedLows.slice(fromIdx, bar_index) : parsedHighs.slice(fromIdx, bar_index)
+        int idx = fromIdx + a.indexof(d > 0 ? a.min() : a.max())
+        t := math.max(parsedHighs.get(idx), parsedLows.get(idx))
+        b := math.min(parsedHighs.get(idx), parsedLows.get(idx))
+    [t, b]
+
+// @function            entry price inside a zone: near edge or midpoint
+zoneEntry(int d, float top, float bot) => entryModeInput == CE_MODE ? math.avg(top, bot) : d > 0 ? top : bot
+
+// @function            nearest untaken liquidity beyond a price in direction d
+nextLiq(int d, float fromPrice, bool swingOnly) =>
+    array<liq> lst = d > 0 ? bslList : sslList
+    float best = na
+    if not na(fromPrice) and lst.size() > 0
+        for l in lst
+            if (not swingOnly or l.isSwing) and isBeyond(l.level, fromPrice, d)
+                if na(best) or isBeyond(best, l.level, d)
+                    best := l.level
+    best
+
+// @function            newest open FVG of direction d whose first candle is at or after a bar
+lastFvg(int d, int fromBar) =>
+    fvgZ res = na
+    if not na(fromBar) and fvgList.size() > 0
+        for fz in fvgList
+            if fz.bias == d and fz.startBar >= fromBar
+                res := fz
+                break
+    res
+
+// @function            track the latest liquidity sweep against direction d (SSL for longs, BSL for shorts)
+updateSweep(dirState st, int d, bool taken) =>
+    float x = d > 0 ? low : high
+    if taken
+        if na(st.swExt) or bar_index - st.swBar > sweepWindowInput
+            st.swExt    := x
+            st.swExtBar := bar_index
+        st.swBar := bar_index
+    if not na(st.swExt)
+        if isBeyond(st.swExt, x, d)
+            st.swExt    := x
+            st.swExtBar := bar_index
+        if bar_index - st.swBar > sweepWindowInput
+            st.swExt := na
+
+tipOf(setup s) =>
+    string t = 'Setup ' + str.tostring(s.kind) + ' · ' + KIND.get(s.kind) + (s.dir > 0 ? ' · LONG' : ' · SHORT')
+    t += '\nEntry (limit) ' + fmtP(s.entry) + '\nSL ' + fmtP(s.sl)
+    if s.nTp >= 1
+        t += '\nTP1 ' + fmtP(s.tp1) + ' (' + str.tostring(rMult(s, s.tp1), '#.#') + 'R)'
+    if s.nTp >= 2
+        t += '\nTP2 ' + fmtP(s.tp2) + ' (' + str.tostring(rMult(s, s.tp2), '#.#') + 'R)'
+    if s.nTp >= 3
+        t += '\nTP3 ' + fmtP(s.tp3) + ' (' + str.tostring(rMult(s, s.tp3), '#.#') + 'R)'
+    if s.result != ''
+        t += '\nResult: ' + s.result
+    t
+
+clearDraw(setup s) =>
+    box.delete(s.rBox)
+    box.delete(s.gBox)
+    line.delete(s.eLn)
+    line.delete(s.sLn)
+    line.delete(s.t1Ln)
+    line.delete(s.t2Ln)
+    line.delete(s.t3Ln)
+    label.delete(s.eLb)
+    label.delete(s.sLb)
+    label.delete(s.t1Lb)
+    label.delete(s.t2Lb)
+    label.delete(s.t3Lb)
+
+// @function            create (once) and update the entry / SL / TP drawing of a setup
+paint(setup s) =>
+    if showBoxesInput and s.nTp > 0
+        color c   = s.dir > 0 ? longColorInput : shortColorInput
+        int x1    = s.state == 0 ? s.armBar : s.fillBar
+        int x2    = s.state == 3 ? math.max(s.endBar, x1 + 3) : math.max(x1 + boxBarsInput, bar_index + 3)
+        int nShow = exitMainInput ? s.mainIdx + 1 : s.nTp
+        float fin = tpAt(s, nShow - 1)
+        if na(s.rBox)
+            s.rBox := box.new(x1, s.entry, x2, s.curSl, border_color = color.new(shortColorInput, 70), bgcolor = color.new(shortColorInput, 88))
+            s.gBox := box.new(x1, fin, x2, s.entry, border_color = color.new(longColorInput, 70), bgcolor = color.new(longColorInput, 88))
+            s.eLn  := line.new(x1, s.entry, x2, s.entry, color = c, width = 2)
+            s.sLn  := line.new(x1, s.curSl, x2, s.curSl, color = shortColorInput, style = line.style_dashed)
+            s.eLb  := label.new(x2, s.entry, '', style = label.style_label_left, color = color(na), textcolor = c, size = textSizeInput)
+            s.sLb  := label.new(x2, s.curSl, '', style = label.style_label_left, color = color(na), textcolor = shortColorInput, size = textSizeInput)
+            s.t1Ln := line.new(x1, s.tp1, x2, s.tp1, color = longColorInput, style = line.style_dotted)
+            s.t1Lb := label.new(x2, s.tp1, '', style = label.style_label_left, color = color(na), textcolor = longColorInput, size = textSizeInput)
+            if nShow >= 2
+                s.t2Ln := line.new(x1, s.tp2, x2, s.tp2, color = longColorInput, style = line.style_dotted)
+                s.t2Lb := label.new(x2, s.tp2, '', style = label.style_label_left, color = color(na), textcolor = longColorInput, size = textSizeInput)
+            if nShow >= 3
+                s.t3Ln := line.new(x1, s.tp3, x2, s.tp3, color = longColorInput, style = line.style_dotted)
+                s.t3Lb := label.new(x2, s.tp3, '', style = label.style_label_left, color = color(na), textcolor = longColorInput, size = textSizeInput)
+        s.rBox.set_lefttop(x1, math.max(s.entry, s.curSl))
+        s.rBox.set_rightbottom(x2, math.min(s.entry, s.curSl))
+        s.gBox.set_lefttop(x1, math.max(s.entry, fin))
+        s.gBox.set_rightbottom(x2, math.min(s.entry, fin))
+        s.eLn.set_xy1(x1, s.entry)
+        s.eLn.set_xy2(x2, s.entry)
+        s.sLn.set_xy1(x1, s.curSl)
+        s.sLn.set_xy2(x2, s.curSl)
+        s.t1Ln.set_xy1(x1, s.tp1)
+        s.t1Ln.set_xy2(x2, s.tp1)
+        string head = str.tostring(s.kind) + ' · ' + KIND.get(s.kind) + (s.dir > 0 ? ' ▲ ' : ' ▼ ')
+        string tail = s.state == 3 ? '  → ' + s.result : ''
+        s.eLb.set_xy(x2, s.entry)
+        s.eLb.set_text(head + (s.state == 0 ? 'limit ' : 'entry ') + fmtP(s.entry) + tail)
+        s.sLb.set_xy(x2, s.curSl)
+        s.sLb.set_text(s.curSl == s.entry ? 'SL at entry (BE)' : 'SL ' + fmtP(s.curSl) + ' · -1R')
+        s.t1Lb.set_xy(x2, s.tp1)
+        s.t1Lb.set_text('TP1 ' + fmtP(s.tp1) + ' · ' + str.tostring(rMult(s, s.tp1), '#.#') + 'R' + (s.hit >= 1 ? ' ✓' : ''))
+        if nShow >= 2
+            s.t2Ln.set_xy1(x1, s.tp2)
+            s.t2Ln.set_xy2(x2, s.tp2)
+            s.t2Lb.set_xy(x2, s.tp2)
+            s.t2Lb.set_text('TP2 ' + fmtP(s.tp2) + ' · ' + str.tostring(rMult(s, s.tp2), '#.#') + 'R' + (s.hit >= 2 ? ' ✓' : ''))
+        if nShow >= 3
+            s.t3Ln.set_xy1(x1, s.tp3)
+            s.t3Ln.set_xy2(x2, s.tp3)
+            s.t3Lb.set_xy(x2, s.tp3)
+            s.t3Lb.set_text('TP3 ' + fmtP(s.tp3) + ' · ' + str.tostring(rMult(s, s.tp3), '#.#') + 'R' + (s.hit >= 3 ? ' ✓' : ''))
+
+// @function            validate a setup from a rule card and arm it as a pending limit; returns true if armed
+arm(int kind, int d, float entry, float sl, float t1, float t2, float t3, int mainIdx, float inval, int expiryBar, int winKey, int refIdx, float legA, float legB) =>
+    cFound.set(kind, cFound.get(kind) + 1)
+    bool dirOk = dirInput == BOTH or (dirInput == LONGS and d > 0) or (dirInput == SHORTS and d < 0)
+    array<float> tps = array.new<float>()
+    if not na(entry)
+        for t in array.from(t1, t2, t3)
+            if not na(t) and isBeyond(t, entry, d) and not tps.includes(t)
+                tps.push(t)
+    if d > 0
+        tps.sort(order.ascending)
+    else
+        tps.sort(order.descending)
+    float risk   = na(entry) or na(sl) ? na : math.abs(entry - sl)
+    float mainTp = tps.size() > 0 ? tps.get(math.min(mainIdx, tps.size() - 1)) : na
+    float rr     = na(risk) or na(mainTp) ? na : risk > 0 ? math.abs(mainTp - entry) / risk : na
+    bool ok      = false
+    if dirOk and not na(rr)
+        ok := rr >= minRRInput and isBeyond(entry, sl, d) and isBeyond(close, entry, d) and risk >= minStopInput * spreadPx
+    if ok
+        // a newer setup of the same kind and direction replaces an unfilled older one
+        if setups.size() > 0
+            for i = setups.size() - 1 to 0
+                setup o = setups.get(i)
+                if o.dir == d and o.state == 0 and (o.kind == kind or (kind == 7 and o.kind == 6 and o.refIdx == refIdx))
+                    clearDraw(o)
+                    label.delete(o.mk)
+                    cNoFill.set(o.kind, cNoFill.get(o.kind) + 1)
+                    setups.remove(i)
+        setup s = setup.new(kind = kind, dir = d, armBar = bar_index, entry = entry, sl = sl, curSl = sl, tp1 = tps.get(0), tp2 = tps.size() > 1 ? tps.get(1) : na, tp3 = tps.size() > 2 ? tps.get(2) : na, nTp = tps.size(), mainIdx = math.min(mainIdx, tps.size() - 1), hit = 0, inval = inval, expiryBar = expiryBar, winKey = winKey, state = 0, result = '', refIdx = refIdx, legA = legA, legB = legB)
+        if showMarksInput
+            dirState st = d > 0 ? bullS : bearS
+            if na(st.mkBar) or st.mkBar != bar_index
+                st.mkBar   := bar_index
+                st.mkCount := 0
+            float off = (0.3 + 0.9 * st.mkCount) * nz(atr14, high - low)
+            st.mkCount := st.mkCount + 1
+            s.mk := label.new(bar_index, d > 0 ? low - off : high + off, str.tostring(kind), style = d > 0 ? label.style_label_up : label.style_label_down, color = d > 0 ? longColorInput : shortColorInput, textcolor = color.white, size = size.tiny, tooltip = tipOf(s))
+        paint(s)
+        setups.push(s)
+        cArmed.set(kind, cArmed.get(kind) + 1)
+        alert(syminfo.ticker + ' · SMC setup ' + str.tostring(kind) + ' ' + KIND.get(kind) + (d > 0 ? ' LONG' : ' SHORT') + ' · limit ' + fmtP(entry) + ' · SL ' + fmtP(sl) + ' · main TP ' + fmtP(mainTp) + ' (' + str.tostring(rr, '#.##') + 'R)', alert.freq_once_per_bar_close)
+    ok
+
+// @function            close a setup: stats, marker, drawing
+finish(setup s, string res) =>
+    s.state  := 3
+    s.result := res
+    s.endBar := bar_index
+    if na(s.fillBar)
+        cNoFill.set(s.kind, cNoFill.get(s.kind) + 1)
+        clearDraw(s)
+        if not showUnfilledInput
+            label.delete(s.mk)
+        else if not na(s.mk)
+            s.mk.set_color(color.new(GRAY, 40))
+            s.mk.set_tooltip(tipOf(s))
+    else
+        bool won = exitMainInput ? s.hit > s.mainIdx : s.hit > 0
+        if won
+            cTp.set(s.kind, cTp.get(s.kind) + 1)
+        else
+            cSl.set(s.kind, cSl.get(s.kind) + 1)
+        if not na(s.mk)
+            s.mk.set_text(str.tostring(s.kind) + (won ? ' ✓' : ' ✗'))
+            s.mk.set_color(won ? longColorInput : shortColorInput)
+            s.mk.set_tooltip(tipOf(s))
+        paint(s)
+        doneKeep.push(s)
+        while doneKeep.size() > keepDoneInput
+            clearDraw(doneKeep.shift())
+        alert(syminfo.ticker + ' · SMC setup ' + str.tostring(s.kind) + ' ' + KIND.get(s.kind) + (s.dir > 0 ? ' LONG' : ' SHORT') + ' closed: ' + res, alert.freq_once_per_bar_close)
+
+//---------------------------------------------------------------------------------------------------------------------}
+//SETUP LAYER EXECUTION (confirmed bars only: nothing is armed, filled or closed inside an open bar)
+//---------------------------------------------------------------------------------------------------------------------{
+iBullBreak          = currentAlerts.internalBullishBOS or currentAlerts.internalBullishCHoCH
+iBearBreak          = currentAlerts.internalBearishBOS or currentAlerts.internalBearishCHoCH
+bool newSetup       = false
+
+// 1a) open trades first: stop (counted before targets when one bar touches both), then targets
+bool liveBull = false
+bool liveBear = false
+if barstate.isconfirmed and setups.size() > 0
+    for i = setups.size() - 1 to 0
+        setup s = setups.get(i)
+        if s.state == 1
+            int d = s.dir
+            string res = ''
+            int lastTp = exitMainInput ? s.mainIdx + 1 : s.nTp
+            if (d > 0 ? low <= s.curSl : high >= s.curSl)
+                res := s.hit == 0 or exitMainInput ? 'SL' : 'TP' + str.tostring(s.hit) + (s.curSl == s.entry ? ' then BE' : ' then SL')
+            else
+                for k = 0 to 2
+                    if s.hit < lastTp
+                        float t = tpAt(s, s.hit)
+                        if (d > 0 ? high >= t : low <= t)
+                            s.hit := s.hit + 1
+                if s.hit >= lastTp
+                    res := 'TP' + str.tostring(lastTp)
+                else if s.hit > 0 and beInput and not exitMainInput
+                    s.curSl := s.entry
+            if res != ''
+                finish(s, res)
+                lastClosed := str.tostring(s.kind) + (d > 0 ? ' ▲ ' : ' ▼ ') + KIND.get(s.kind) + ': ' + res
+                setups.remove(i)
+            else
+                paint(s)
+                if d > 0
+                    liveBull := true
+                else
+                    liveBear := true
+
+// 1b) waiting limits, rarest setup first: window, one position per direction, fill, invalidation, expiry, dead target
+if barstate.isconfirmed and setups.size() > 0
+    for kd in array.from(8, 7, 4, 3, 1, 2, 6, 5)
+        if setups.size() > 0
+            for i = setups.size() - 1 to 0
+                setup s = setups.get(i)
+                if s.state == 0 and s.kind == kd and bar_index > s.armBar
+                    int d = s.dir
+                    string res = ''
+                    float mainTp = tpAt(s, s.mainIdx)
+                    if s.winKey > 0 and sbKey != s.winKey
+                        res := 'Expired'
+                    else if (d > 0 ? liveBull : liveBear)
+                        res := 'Skipped (trade already open)'
+                    else if (d > 0 ? low <= s.entry : high >= s.entry)
+                        s.state   := 1
+                        s.fillBar := bar_index
+                        cFilled.set(s.kind, cFilled.get(s.kind) + 1)
+                        alert(syminfo.ticker + ' · SMC setup ' + str.tostring(s.kind) + ' ' + KIND.get(s.kind) + ' filled at ' + fmtP(s.entry), alert.freq_once_per_bar_close)
+                        if d > 0
+                            liveBull := true
+                        else
+                            liveBear := true
+                        if (d > 0 ? low <= s.curSl : high >= s.curSl)
+                            res := 'SL'
+                    else if (d > 0 ? close < s.inval : close > s.inval)
+                        res := 'Invalidated'
+                    else if s.winKey == 0 and bar_index >= s.expiryBar
+                        res := 'Expired'
+                    else if s.kind == 5 and (d > 0 ? high > s.legB : low < s.legB)
+                        // OTE: the leg is still extending, so re-measure the entry and the extensions
+                        s.legB := d > 0 ? high : low
+                        float rng = math.abs(s.legB - s.legA)
+                        s.entry := s.legB - d * oteFib * rng
+                        s.tp1   := s.legB
+                        s.tp2   := s.legB + d * 0.27 * rng
+                        s.tp3   := s.legB + d * 0.62 * rng
+                    else if (d > 0 ? high >= mainTp : low <= mainTp)
+                        res := 'Target reached before entry'
+                    if res != ''
+                        finish(s, res)
+                        if not na(s.fillBar)
+                            lastClosed := str.tostring(s.kind) + (d > 0 ? ' ▲ ' : ' ▼ ') + KIND.get(s.kind) + ': ' + res
+                        setups.remove(i)
+                    else
+                        paint(s)
+
+// 2) new setups, one rule card at a time, for longs (d = 1) and shorts (d = -1)
+if barstate.isconfirmed
+    updateSweep(bullS, 1, sslTaken)
+    updateSweep(bearS, -1, bslTaken)
+    for d = -1 to 1 by 2
+        dirState st     = d > 0 ? bullS : bearS
+        bool brk        = d > 0 ? iBullBreak : iBearBreak
+        bool choch      = d > 0 ? currentAlerts.internalBullishCHoCH : currentAlerts.internalBearishCHoCH
+        bool bos        = d > 0 ? currentAlerts.internalBullishBOS : currentAlerts.internalBearishBOS
+        pivot pB        = d > 0 ? internalHigh : internalLow
+        pivot pO        = d > 0 ? internalLow : internalHigh
+        float advX      = d > 0 ? low : high
+        float wkTarget  = d > 0 ? hTop : hBot
+        bool hOK        = hBias == d
+        int expBar      = bar_index + expiryInput
+
+        // ── 1 · trend continuation from discount (premium for shorts)
+        if not hOK or hBrk != 0
+            st.contReady := false
+        if (d > 0 ? hTouchBull : hTouchBear)
+            st.contReady := true
+        if s1Input and st.contReady and choch and hOK
+            [obT, obB] = obOf(d, pB.barIndex)
+            [o1, o1i]  = legOrigin(d, pB.barIndex)
+            if not na(obT) and not na(o1)
+                float sl1 = o1 - d * slBuffer
+                if arm(1, d, zoneEntry(d, obT, obB), sl1, wkTarget, nextLiq(d, wkTarget, true), na, 0, sl1, expBar, 0, na, na, na)
+                    newSetup := true
+            st.contReady := false
+
+        // ── 2 · ICT 2022 model: sweep, MSS, FVG (the FVG may complete up to 2 bars after the MSS)
+        bool kzOk = not kzInput or inLondon or inNewYork
+        if s2Input and brk and kzOk and hOK and not na(st.swExt) and bar_index - st.swBar <= sweepWindowInput
+            st.w22Until  := bar_index + 2
+            st.w22Ext    := st.swExt
+            st.w22ExtBar := st.swExtBar
+            st.swExt     := na
+        if s2Input and not na(st.w22Until)
+            fvgZ f2 = lastFvg(d, st.w22ExtBar)
+            if not na(f2)
+                float e2  = zoneEntry(d, f2.top, f2.bottom)
+                float sl2 = (stop2022Input == SWEEP_EXT ? st.w22Ext : f2.firstExt) - d * slBuffer
+                float t21 = nextLiq(d, e2, false)
+                float t22 = nz(nextLiq(d, t21, true), nextLiq(d, t21, false))
+                float iv2 = d > 0 ? math.max(f2.bottom, st.w22Ext) : math.min(f2.top, st.w22Ext)
+                if arm(2, d, e2, sl2, t21, t22, na, 1, iv2, expBar, 0, na, na, na)
+                    newSetup := true
+                st.w22Until := na
+            else if bar_index >= st.w22Until
+                st.w22Until := na
+
+        // ── 3 · Silver Bullet: first FVG in the window that points to the draw on liquidity
+        bool newFvgD = d > 0 ? bullFvgNow : bearFvgNow
+        if s3Input and sbTfOk and newFvgD and sbKey > 0 and sbKey[2] == sbKey and sbUsed != sbKey
+            float up  = nextLiq(1, close, false)
+            float dn  = nextLiq(-1, close, false)
+            int   dol = na(up) and na(dn) ? 0 : na(up) ? -1 : na(dn) ? 1 : up - close <= close - dn ? 1 : -1
+            if dol == d
+                fvgZ f3 = lastFvg(d, bar_index - 2)
+                if not na(f3)
+                    float sl3 = f3.firstExt - d * slBuffer
+                    if arm(3, d, zoneEntry(d, f3.top, f3.bottom), sl3, d > 0 ? up : dn, na, na, 0, d > 0 ? f3.bottom : f3.top, expBar, sbKey, na, na, na)
+                        newSetup := true
+                        sbUsed   := sbKey
+
+        // ── 4 · London Judas: London sweep of the Asian range, then an internal break back inside
+        if londonEnded
+            st.jExt := na
+        if s4Input and judasTfOk and inLondon and asiaReady and (na(st.jDay) or st.jDay != nyDate) and (not judasBiasInput or hOK)
+            float side = d > 0 ? asiaLo : asiaHi
+            if isBeyond(side, advX, d)
+                if na(st.jExt) or isBeyond(st.jExt, advX, d)
+                    st.jExt    := advX
+                    st.jExtBar := bar_index
+            if brk and not na(st.jExt) and isBeyond(close, side, d)
+                fvgZ f4 = lastFvg(d, st.jExtBar)
+                [ob4T, ob4B] = obOf(d, pB.barIndex)
+                float zt = not na(f4) ? f4.top : ob4T
+                float zb = not na(f4) ? f4.bottom : ob4B
+                if not na(zt) and not na(zb)
+                    float e4 = zoneEntry(d, zt, zb)
+                    if not judasMidInput or na(midOpen) or not isBeyond(e4, midOpen, d)
+                        if arm(4, d, e4, st.jExt - d * slBuffer, d > 0 ? asiaHi : asiaLo, d > 0 ? pdh : pdl, na, 0, st.jExt, expBar, 0, na, na, na)
+                            newSetup := true
+                            st.jDay  := nyDate
+                st.jExt := na
+
+        // ── 5 · OTE on an internal BOS leg that left an FVG
+        if s5Input and bos
+            [o5, o5i] = legOrigin(d, pB.barIndex)
+            st.oteOrigin    := o5
+            st.oteOriginIdx := o5i
+            st.oteUntil     := bar_index + 3
+        if s5Input and not na(st.oteUntil)
+            if isBeyond(st.oteOrigin, close, d)
+                st.oteUntil := na
+            else
+                fvgZ f5 = lastFvg(d, st.oteOriginIdx)
+                if not na(f5)
+                    float ext = legExtreme(d, st.oteOriginIdx)
+                    float rng = math.abs(ext - st.oteOrigin)
+                    if rng > 0
+                        if arm(5, d, ext - d * oteFib * rng, st.oteOrigin - d * slBuffer, ext, ext + d * 0.27 * rng, ext + d * 0.62 * rng, 1, st.oteOrigin, expBar, 0, na, st.oteOrigin, ext)
+                            newSetup := true
+                    st.oteUntil := na
+                else if bar_index >= st.oteUntil
+                    st.oteUntil := na
+
+        // ── 6 · Breaker and 7 · Unicorn: A (old low), B (middle high), C (lower low that swept A), then a close above B
+        if (s6Input or s7Input) and brk and hOK
+            int   bi = pB.barIndex
+            float a  = na
+            int   ai = na
+            if pO.barIndex < bi
+                a  := pO.currentLevel
+                ai := pO.barIndex
+            else if not na(pO.lastBarIndex) and pO.lastBarIndex < bi
+                a  := pO.lastLevel
+                ai := pO.lastBarIndex
+            [c6, c6i] = legOrigin(d, bi)
+            if not na(a) and not na(c6) and isBeyond(a, c6, d)
+                int bIdx = na
+                int lo   = math.max(ai, bi - 30)
+                for j = bi to lo
+                    if (d > 0 ? closes.get(j) > opens.get(j) : closes.get(j) < opens.get(j))
+                        bIdx := j
+                        break
+                if not na(bIdx)
+                    float bt = highs.get(bIdx)
+                    float bb = lows.get(bIdx)
+                    // the FVG of the breaking move (up to 2 bars later) decides: overlapping = unicorn, otherwise breaker
+                    st.uniUntil := bar_index + 2
+                    st.uniTop   := bt
+                    st.uniBot   := bb
+                    st.uniCi    := c6i
+                    st.uniRef   := bIdx
+                    st.uniSweep := c6
+        if not na(st.uniUntil)
+            fvgZ f7 = lastFvg(d, st.uniCi)
+            if not na(f7)
+                float ot   = math.min(st.uniTop, f7.top)
+                float ob   = math.max(st.uniBot, f7.bottom)
+                bool  uni  = ot > ob
+                float zTop = uni ? ot : st.uniTop
+                float zBot = uni ? ob : st.uniBot
+                float e7   = zoneEntry(d, zTop, zBot)
+                float t71  = nextLiq(d, e7, false)
+                float t72  = nz(nextLiq(d, t71, true), nextLiq(d, t71, false))
+                if (uni and s7Input) or (not uni and s6Input)
+                    if arm(uni ? 7 : 6, d, e7, st.uniSweep - d * slBuffer, t71, t72, na, 0, d > 0 ? zBot : zTop, expBar, 0, st.uniRef, na, na)
+                        newSetup := true
+                st.uniUntil := na
+            else if bar_index >= st.uniUntil
+                st.uniUntil := na
+
+        // ── 8 · IDM sweep into the main POI
+        if hBrk == -d
+            st.idmActive := false
+        if s8Input and hBos == d and not na(hObT)
+            st.idmActive  := true
+            st.poiTop     := hObT
+            st.poiBot     := hObB
+            st.idmBos     := bar_index
+            st.idmLevel   := na
+            st.idmSwept   := false
+            st.poiTouched := false
+        if s8Input and st.idmActive
+            bool newPull = d > 0 ? currentAlerts.newInternalLow : currentAlerts.newInternalHigh
+            if newPull and na(st.idmLevel) and pO.barIndex > st.idmBos
+                st.idmLevel := pO.currentLevel
+            if not na(st.idmLevel) and isBeyond(st.idmLevel, advX, d)
+                st.idmSwept := true
+            float poiNear = d > 0 ? st.poiTop : st.poiBot
+            float poiFar  = d > 0 ? st.poiBot : st.poiTop
+            if st.idmSwept and not isBeyond(advX, poiNear, d)
+                st.poiTouched := true
+            if isBeyond(poiFar, close, d)
+                st.idmActive := false
+            else if st.poiTouched and choch
+                [ob8T, ob8B] = obOf(d, pB.barIndex)
+                [o8, o8i]    = legOrigin(d, pB.barIndex)
+                if not na(ob8T) and not na(o8)
+                    if arm(8, d, zoneEntry(d, ob8T, ob8B), (d > 0 ? math.min(o8, poiFar) : math.max(o8, poiFar)) - d * slBuffer, wkTarget, nextLiq(d, wkTarget, true), na, 0, poiFar, expBar, 0, na, na, na)
+                        newSetup := true
+                st.idmActive := false
+
+//---------------------------------------------------------------------------------------------------------------------}
+//DECISION PANEL AND SETUP COUNTER
+//---------------------------------------------------------------------------------------------------------------------{
+var table panel = showPanelInput ? table.new(position.top_right, 2, 9, bgcolor = color.new(#131722, 15), border_color = color.new(#787b86, 75), border_width = 1, frame_color = color.new(#787b86, 50), frame_width = 1) : na
+if showPanelInput and barstate.islast
+    color tc   = #d1d4dc
+    float rngP = hTop - hBot
+    float pos  = htfOk and rngP > 0 ? (close - hBot) / rngP : na
+    string zoneTxt = na(pos) ? '—' : pos > 0.525 ? 'Premium ' + str.tostring(pos * 100, '#') + '%' : pos < 0.475 ? 'Discount ' + str.tostring(pos * 100, '#') + '%' : 'Equilibrium'
+    string sessTxt = inLondon ? 'London killzone' : inNewYork ? 'New York killzone' : inAsia ? 'Asian range' : '—'
+    if sbId > 0
+        sessTxt := sessTxt == '—' ? 'Silver Bullet window' : sessTxt + ' · Silver Bullet'
+    string act = ''
+    for s in setups
+        act += (act == '' ? '' : ', ') + str.tostring(s.kind) + (s.dir > 0 ? '▲' : '▼') + (s.state == 0 ? ' limit' : ' live')
+    float bslN = nextLiq(1, close, false)
+    float sslN = nextLiq(-1, close, false)
+    table.cell(panel, 0, 0, 'Chart swing trend', text_color = tc, text_size = textSizeInput, text_halign = text.align_left)
+    table.cell(panel, 1, 0, swingTrend.bias == BULLISH ? 'Bullish ▲' : swingTrend.bias == BEARISH ? 'Bearish ▼' : '—', text_color = swingTrend.bias == BULLISH ? longColorInput : swingTrend.bias == BEARISH ? shortColorInput : tc, text_size = textSizeInput, text_halign = text.align_left)
+    table.cell(panel, 0, 1, 'Internal trend', text_color = tc, text_size = textSizeInput, text_halign = text.align_left)
+    table.cell(panel, 1, 1, internalTrend.bias == BULLISH ? 'Bullish ▲' : internalTrend.bias == BEARISH ? 'Bearish ▼' : '—', text_color = internalTrend.bias == BULLISH ? longColorInput : internalTrend.bias == BEARISH ? shortColorInput : tc, text_size = textSizeInput, text_halign = text.align_left)
+    table.cell(panel, 0, 2, 'Price in HTF range', text_color = tc, text_size = textSizeInput, text_halign = text.align_left)
+    table.cell(panel, 1, 2, zoneTxt, text_color = tc, text_size = textSizeInput, text_halign = text.align_left)
+    table.cell(panel, 0, 3, 'Session (New York)', text_color = tc, text_size = textSizeInput, text_halign = text.align_left)
+    table.cell(panel, 1, 3, sessTxt, text_color = tc, text_size = textSizeInput, text_halign = text.align_left)
+    table.cell(panel, 0, 4, 'Nearest BSL', text_color = tc, text_size = textSizeInput, text_halign = text.align_left)
+    table.cell(panel, 1, 4, na(bslN) ? '—' : fmtP(bslN), text_color = tc, text_size = textSizeInput, text_halign = text.align_left)
+    table.cell(panel, 0, 5, 'Nearest SSL', text_color = tc, text_size = textSizeInput, text_halign = text.align_left)
+    table.cell(panel, 1, 5, na(sslN) ? '—' : fmtP(sslN), text_color = tc, text_size = textSizeInput, text_halign = text.align_left)
+    table.cell(panel, 0, 6, 'Active setups', text_color = tc, text_size = textSizeInput, text_halign = text.align_left)
+    table.cell(panel, 1, 6, act == '' ? '—' : act, text_color = tc, text_size = textSizeInput, text_halign = text.align_left)
+    table.cell(panel, 0, 7, 'Last closed trade', text_color = tc, text_size = textSizeInput, text_halign = text.align_left)
+    table.cell(panel, 0, 8, 'HTF trend (' + htfInput + ')', text_color = tc, text_size = textSizeInput, text_halign = text.align_left)
+    table.cell(panel, 1, 8, not htfOk ? 'chart timeframe too high' : hBias == 1 ? 'Bullish ▲' : hBias == -1 ? 'Bearish ▼' : '—', text_color = hBias == 1 ? longColorInput : hBias == -1 ? shortColorInput : tc, text_size = textSizeInput, text_halign = text.align_left)
+    table.cell(panel, 1, 7, lastClosed, text_color = tc, text_size = textSizeInput, text_halign = text.align_left)
+
+var table diag = showDiagInput ? table.new(position.bottom_right, 7, 9, bgcolor = color.new(#131722, 15), border_color = color.new(#787b86, 75), border_width = 1) : na
+if showDiagInput and barstate.islast
+    color tc = #d1d4dc
+    array<string> heads = array.from('Setup', 'Found', 'Armed', 'Filled', 'Target', 'Stopped', 'No fill')
+    for c = 0 to 6
+        table.cell(diag, c, 0, heads.get(c), text_color = tc, text_size = size.tiny)
+    for k = 1 to 8
+        table.cell(diag, 0, k, str.tostring(k) + ' ' + KIND.get(k), text_color = tc, text_size = size.tiny, text_halign = text.align_left)
+        table.cell(diag, 1, k, str.tostring(cFound.get(k)), text_color = tc, text_size = size.tiny)
+        table.cell(diag, 2, k, str.tostring(cArmed.get(k)), text_color = tc, text_size = size.tiny)
+        table.cell(diag, 3, k, str.tostring(cFilled.get(k)), text_color = tc, text_size = size.tiny)
+        table.cell(diag, 4, k, str.tostring(cTp.get(k)), text_color = tc, text_size = size.tiny)
+        table.cell(diag, 5, k, str.tostring(cSl.get(k)), text_color = tc, text_size = size.tiny)
+        table.cell(diag, 6, k, str.tostring(cNoFill.get(k)), text_color = tc, text_size = size.tiny)
+
+alertcondition(newSetup, 'Any new notebook setup', 'New SMC notebook setup on {{ticker}} ({{interval}})')
+
+//---------------------------------------------------------------------------------------------------------------------}
